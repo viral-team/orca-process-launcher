@@ -1,0 +1,116 @@
+{
+  "manifestVersion": 2,
+  "id": "process-launcher",
+  "name": "ORCA Process Launcher",
+  "version": "0.1.0",
+  "description": "Launch, stop, restart and monitor local processes from a compact sidebar launcher with integrated console tabs.",
+  "author": { "name": "viral-team", "url": "https://github.com/viral-team" },
+  "repository": "https://github.com/viral-team/orca-process-launcher",
+  "license": "MIT",
+  "engines": { "orca": ">=1.4.291" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "secrets:own" },
+    { "kind": "settings:own" },
+    { "kind": "notifications:show" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "launcher",
+        "title": "Process Launcher",
+        "icon": "play",
+        "entry": "panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "commands": [
+      {
+        "id": "launcher.show",
+        "title": "Process Launcher: Show panel"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "launcher",
+        "text": "Launcher",
+        "icon": "play",
+        "tone": "neutral",
+        "tooltip": "ORCA Process Launcher",
+        "command": "launcher.show"
+      }
+    ],
+    "settings": [
+      {
+        "key": "maxConsoleLines",
+        "title": "Max console lines per process",
+        "description": "Ring buffer size for each console tab. Older lines are dropped when the limit is reached.",
+        "type": "integer",
+        "default": 2000,
+        "minimum": 100,
+        "maximum": 20000
+      },
+      {
+        "key": "maxConsoleKiB",
+        "title": "Max console buffer (KiB)",
+        "description": "Approximate byte limit for each console tab's in-memory buffer.",
+        "type": "integer",
+        "default": 512,
+        "minimum": 64,
+        "maximum": 8192
+      },
+      {
+        "key": "stopGraceMs",
+        "title": "Stop grace period (ms)",
+        "description": "Time between the polite stop signal (SIGTERM) and the forced kill (SIGKILL).",
+        "type": "integer",
+        "default": 5000,
+        "minimum": 500,
+        "maximum": 60000
+      },
+      {
+        "key": "confirmStop",
+        "title": "Ask before stopping or restarting",
+        "description": "Shows a confirmation dialog before a running process is stopped or restarted.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "autoScroll",
+        "title": "Auto-scroll console by default",
+        "description": "Default state of the auto-scroll toggle when a console tab is first shown.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "notifyOnFailure",
+        "title": "Notify when a process fails",
+        "description": "Shows a desktop notification when a process fails or exits unexpectedly.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "persistTailLines",
+        "title": "Persist last console lines",
+        "description": "Lines kept per console across worker restarts. Set 0 to keep console output only in memory.",
+        "type": "integer",
+        "default": 200,
+        "minimum": 0,
+        "maximum": 1000
+      },
+      {
+        "key": "persistTailKiB",
+        "title": "Persisted tail size cap (KiB)",
+        "description": "Byte limit for each console tail saved to the plugin storage.",
+        "type": "integer",
+        "default": 32,
+        "minimum": 4,
+        "maximum": 256
+      }
+    ]
+  }
+}

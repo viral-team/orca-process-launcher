@@ -1,0 +1,604 @@
+/* ORCA Process Launcher panel. Colours come from Orca's --orca-* variables so light/dark themes
+   follow automatically; state colours have light/dark fallbacks. */
+:root {
+  --pl-success: #3fb950;
+  --pl-warning: #d29922;
+  --pl-danger: var(--orca-destructive, #f85149);
+  --pl-stderr: #ff7b72;
+  --pl-sys: #79c0ff;
+  --pl-console-height: 240px;
+}
+html.light {
+  --pl-success: #1a7f37;
+  --pl-warning: #9a6700;
+  --pl-danger: #cf222e;
+  --pl-stderr: #c62828;
+  --pl-sys: #0969da;
+}
+html.dark {
+  --pl-success: #3fb950;
+  --pl-warning: #d29922;
+  --pl-danger: #f85149;
+  --pl-stderr: #ff7b72;
+  --pl-sys: #79c0ff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--orca-background);
+  color: var(--orca-foreground);
+  font-family: var(--orca-font-sans, system-ui, sans-serif);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.pl-app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.pl-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.pl-view {
+  padding: 8px 10px 10px;
+}
+
+.pl-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pl-select-row {
+  margin-bottom: 6px;
+}
+
+.pl-actions {
+  flex-wrap: wrap;
+}
+
+.pl-select,
+.pl-input,
+.pl-textarea {
+  width: 100%;
+  min-width: 0;
+  background: var(--orca-background);
+  color: var(--orca-foreground);
+  border: 1px solid var(--orca-input, var(--orca-border));
+  border-radius: var(--orca-radius, 6px);
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 6px;
+  outline: none;
+}
+.pl-select {
+  height: 26px;
+  padding: 0 4px;
+  flex: 1 1 auto;
+}
+.pl-input {
+  height: 26px;
+}
+.pl-textarea {
+  resize: vertical;
+  min-height: 44px;
+  font-family: var(--orca-font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.pl-select:focus,
+.pl-input:focus,
+.pl-textarea:focus {
+  border-color: var(--orca-ring, var(--orca-primary));
+  box-shadow: 0 0 0 1px var(--orca-ring, var(--orca-primary));
+}
+.pl-input.invalid,
+.pl-textarea.invalid {
+  border-color: var(--pl-danger);
+}
+.pl-input::placeholder,
+.pl-textarea::placeholder {
+  color: var(--orca-muted-foreground);
+  opacity: 0.8;
+}
+
+.pl-btn {
+  height: 26px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  background: var(--orca-secondary, transparent);
+  color: var(--orca-secondary-foreground, var(--orca-foreground));
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pl-btn:hover:not(:disabled) {
+  background: var(--orca-accent);
+  color: var(--orca-accent-foreground);
+}
+.pl-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.pl-btn-primary {
+  background: var(--orca-primary);
+  color: var(--orca-primary-foreground);
+  border-color: var(--orca-primary);
+}
+.pl-btn-primary:hover:not(:disabled) {
+  background: var(--orca-primary);
+  color: var(--orca-primary-foreground);
+  filter: brightness(1.08);
+}
+.pl-btn-danger {
+  border-color: var(--pl-danger);
+  color: var(--pl-danger);
+  background: transparent;
+}
+.pl-btn-danger:hover:not(:disabled) {
+  background: var(--pl-danger);
+  color: var(--orca-background);
+}
+.pl-btn svg,
+.pl-icon-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  display: block;
+}
+
+.pl-icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--orca-radius, 6px);
+  background: transparent;
+  color: var(--orca-foreground);
+  cursor: pointer;
+}
+.pl-icon-btn:hover:not(:disabled) {
+  background: var(--orca-accent);
+  color: var(--orca-accent-foreground);
+}
+.pl-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.pl-icon-btn.active,
+.pl-icon-btn[aria-pressed='true'] {
+  background: var(--orca-accent);
+  color: var(--orca-accent-foreground);
+}
+
+.pl-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+  min-height: 18px;
+  min-width: 0;
+}
+.pl-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--orca-muted-foreground);
+  flex: 0 0 auto;
+}
+.pl-dot.is-running {
+  background: var(--pl-success);
+}
+.pl-dot.is-starting,
+.pl-dot.is-stopping {
+  background: var(--pl-warning);
+  animation: pl-pulse 1.2s ease-in-out infinite;
+}
+.pl-dot.is-failed {
+  background: var(--pl-danger);
+}
+@keyframes pl-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.pl-status-text {
+  font-weight: 600;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  flex: 0 0 auto;
+}
+.pl-muted {
+  color: var(--orca-muted-foreground);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.pl-desc {
+  margin-top: 4px;
+  color: var(--orca-muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.pl-msg {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--pl-danger);
+  border-radius: var(--orca-radius, 6px);
+  color: var(--pl-danger);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---- editor ---- */
+.pl-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.pl-editor-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+.pl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 8px;
+}
+.pl-field-label {
+  color: var(--orca-muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+}
+.pl-hint {
+  color: var(--orca-muted-foreground);
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+.pl-hint-inline {
+  margin-top: 3px;
+}
+.pl-check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+.pl-check-row input[type='checkbox'] {
+  accent-color: var(--orca-primary);
+  margin: 0;
+  flex: 0 0 auto;
+}
+.pl-env-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pl-env-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.2fr) 26px 26px;
+  gap: 4px;
+  align-items: center;
+}
+.pl-env-row .pl-input {
+  height: 24px;
+  font-size: 11.5px;
+}
+.pl-env-row .pl-icon-btn {
+  width: 24px;
+  height: 24px;
+}
+.pl-inline-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+}
+.pl-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 10px;
+}
+.pl-spacer {
+  flex: 1 1 auto;
+}
+
+/* ---- splitter ---- */
+.pl-splitter {
+  flex: 0 0 5px;
+  height: 5px;
+  cursor: row-resize;
+  background: transparent;
+  border-top: 1px solid var(--orca-border);
+  touch-action: none;
+}
+.pl-splitter:hover,
+.pl-splitter:focus-visible {
+  background: var(--orca-accent);
+  outline: none;
+}
+.pl-splitter[hidden] {
+  display: none;
+}
+
+/* ---- console ---- */
+.pl-console {
+  flex: 0 0 auto;
+  height: var(--pl-console-height, 240px);
+  min-height: 30px;
+  display: flex;
+  flex-direction: column;
+  background: var(--orca-card, var(--orca-background));
+  border-top: 1px solid transparent;
+  min-width: 0;
+}
+.pl-console.collapsed {
+  height: 30px !important;
+}
+.pl-console.collapsed .pl-console-body {
+  display: none;
+}
+.pl-console.collapsed .pl-console-head {
+  border-bottom: none;
+}
+.pl-console-head {
+  flex: 0 0 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px 0 6px;
+  border-bottom: 1px solid var(--orca-border);
+  min-width: 0;
+}
+.pl-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.pl-console-title {
+  color: var(--orca-muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.pl-tab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  max-width: 160px;
+  padding: 0 5px 0 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--orca-muted-foreground);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pl-tab:hover {
+  background: var(--orca-accent);
+  color: var(--orca-accent-foreground);
+}
+.pl-tab.active {
+  background: var(--orca-accent);
+  color: var(--orca-accent-foreground);
+  border-color: var(--orca-border);
+}
+.pl-tab .pl-dot {
+  width: 6px;
+  height: 6px;
+}
+.pl-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.pl-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.65;
+  flex: 0 0 auto;
+}
+.pl-tab-close:hover {
+  opacity: 1;
+  background: var(--orca-border);
+}
+.pl-console-tools {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+.pl-console-tools .pl-icon-btn {
+  width: 24px;
+  height: 24px;
+}
+.pl-console-tools .pl-icon-btn svg {
+  width: 12px;
+  height: 12px;
+}
+.pl-console-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pl-console-empty {
+  padding: 10px;
+  color: var(--orca-muted-foreground);
+  font-size: 11.5px;
+}
+.pl-lines {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 6px 6px;
+  font-family: var(--orca-font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+  scrollbar-width: thin;
+}
+.pl-line {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+.pl-ts {
+  flex: 0 0 auto;
+  color: var(--orca-muted-foreground);
+  opacity: 0.75;
+  font-size: 10.5px;
+  padding-top: 1px;
+  white-space: nowrap;
+}
+.pl-txt {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pl-line.pl-out .pl-txt {
+  color: var(--orca-foreground);
+}
+.pl-line.pl-err .pl-txt {
+  color: var(--pl-stderr);
+}
+.pl-line.pl-sys .pl-txt {
+  color: var(--pl-sys);
+  font-style: italic;
+}
+.pl-bottom-jump {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  padding: 2px 7px;
+  border: 1px solid var(--orca-border);
+  border-radius: 10px;
+  background: var(--orca-popover, var(--orca-card));
+  color: var(--orca-popover-foreground, var(--orca-foreground));
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 20%);
+}
+.pl-bottom-jump:hover {
+  background: var(--orca-accent);
+  color: var(--orca-accent-foreground);
+}
+
+/* ---- modal & toast ---- */
+.pl-modal {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(0 0 0 / 35%);
+  z-index: 20;
+  padding: 16px;
+}
+.pl-modal-card {
+  width: min(300px, 100%);
+  background: var(--orca-popover, var(--orca-card));
+  color: var(--orca-popover-foreground, var(--orca-foreground));
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 8px);
+  padding: 12px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 30%);
+}
+.pl-modal-title {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.pl-modal-text {
+  color: var(--orca-muted-foreground);
+  font-size: 12px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.pl-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.pl-toast {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  padding: 4px 9px;
+  border-radius: var(--orca-radius, 6px);
+  background: var(--orca-popover, var(--orca-card));
+  color: var(--orca-popover-foreground, var(--orca-foreground));
+  border: 1px solid var(--orca-border);
+  font-size: 11px;
+  z-index: 30;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
+}
