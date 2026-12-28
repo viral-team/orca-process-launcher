@@ -917,6 +917,7 @@ function newDraft() {
     argsText: '',
     cwd: '',
     env: [],
+    envFilesText: '',
     mode: 'direct',
     allowMultiple: false,
     autoRestartMode: 'never',
@@ -934,6 +935,7 @@ function draftFromConfig(config) {
     command: config.command,
     argsText: (config.args ?? []).join('\n'),
     cwd: config.cwd ?? '',
+    envFilesText: (config.envFiles ?? []).join('\n'),
     env: (config.env ?? []).map((entry) => ({
       name: entry.name,
       secret: entry.secret === true,
@@ -1154,6 +1156,20 @@ function buildEditor() {
     })
   )
 
+  const envFilesInput = register(
+    'envFiles',
+    h('textarea', {
+      class: 'pl-textarea',
+      rows: '2',
+      placeholder: 'es. backend/.env (relativo alla working directory) oppure /percorso/.env',
+      value: draft.envFilesText,
+      spellcheck: 'false',
+      oninput: (event) => {
+        draft.envFilesText = event.target.value
+      }
+    })
+  )
+
   const modeSelect = h('select', { class: 'pl-select' })
   modeSelect.append(h('option', { value: 'direct', text: 'direct — eseguibile + argomenti (senza shell)' }))
   modeSelect.append(h('option', { value: 'shell', text: 'shell — riga di comando tramite shell' }))
@@ -1310,6 +1326,10 @@ function buildEditor() {
         secret: entry.secret,
         value: entry.secret ? (entry.value.length > 0 ? entry.value : null) : entry.value
       }))
+    const envFiles = draft.envFilesText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
     const input = {
       name: draft.name,
       description: draft.description,
@@ -1318,6 +1338,7 @@ function buildEditor() {
       args,
       cwd: draft.cwd.trim(),
       env,
+      envFiles,
       mode: draft.mode,
       allowMultiple: draft.allowMultiple,
       autoRestart: {
@@ -1427,6 +1448,7 @@ function buildEditor() {
     commandHint,
     field('Argomenti', argsInput, 'Un argomento per riga. Le righe vuote vengono ignorate.'),
     field('Working directory', cwdInput, "Percorso assoluto o ~/…; vuoto = home dell'utente."),
+    field('File .env', envFilesInput, 'Un file per riga. Vengono letti a ogni avvio (le modifiche valgono dal prossimo avvio); le variabili esplicite qui sotto hanno precedenza.'),
     field('Execution mode', modeSelect),
     envBlock,
     h('label', { class: 'pl-check-row' }, allowMultipleInput, 'Consenti esecuzione multipla (istanze parallele)'),

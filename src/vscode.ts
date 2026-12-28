@@ -243,37 +243,6 @@ export function parseJsonc(input: string): JsoncResult {
   }
 }
 
-/** Minimal dotenv parser for `envFile` references. */
-export function parseEnvFile(input: string): Record<string, string> {
-  const out: Record<string, string> = {}
-  const text = input.replace(/^\uFEFF/, '')
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (line.length === 0 || line.startsWith('#')) continue
-    const withoutExport = line.startsWith('export ') ? line.slice(7).trim() : line
-    const eq = withoutExport.indexOf('=')
-    if (eq <= 0) continue
-    const key = withoutExport.slice(0, eq).trim()
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
-    let value = withoutExport.slice(eq + 1).trim()
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-      value = value
-        .slice(1, -1)
-        .replace(/\\n/g, '\n')
-        .replace(/\\t/g, '\t')
-        .replace(/\\"/g, '"')
-        .replace(/\\\\/g, '\\')
-    } else if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
-      value = value.slice(1, -1)
-    } else {
-      const hash = value.indexOf(' #')
-      if (hash >= 0) value = value.slice(0, hash).trimEnd()
-    }
-    out[key] = value
-  }
-  return out
-}
-
 /** Resolves import-time VS Code variables (`${workspaceFolder}`, `${workspaceRoot}`,
  *  `${pathSeparator}`); keeps `${env:NAME}` for runtime and collects unsupported placeholders. */
 export function resolveImportVars(
@@ -337,6 +306,7 @@ function makeInput(partial: {
   args: string[]
   cwd: string
   env: { name: string; secret: boolean; value: string | null }[]
+  envFiles: string[]
   mode: 'direct' | 'shell'
   source: ConfigSource
 }): ConfigInput {
@@ -348,6 +318,7 @@ function makeInput(partial: {
     args: partial.args,
     cwd: partial.cwd,
     env: partial.env,
+    envFiles: partial.envFiles,
     mode: partial.mode,
     allowMultiple: false,
     autoRestart: { mode: 'never', delayMs: 1000, maxRestarts: 5 },
@@ -361,32 +332,33 @@ function buildEnvFromRecord(
   ctx: ImportVarContext,
   readEnvFile: (absolutePath: string) => string | null,
   warnings: string[]
-): { env: { name: string; secret: boolean; value: string | null }[]; unsupported: string[] } {
+): { env: { name: string; secret: boolean; value: string | null }[]; envFiles: string[]; unsupported: string[] } {
   const unsupported: string[] = []
   const pairs = new Map<string, string>()
   const envFileRaw = rec.envFile
-  const envFiles: string[] = []
-  if (typeof envFileRaw === 'string' && envFileRaw.trim().length > 0) envFiles.push(envFileRaw.trim())
+  const envFileCandidates: string[] = []
+  if (typeof envFileRaw === 'string' && envFileRaw.trim().length > 0) envFileCandidates.push(envFileRaw.trim())
   else if (Array.isArray(envFileRaw)) {
     for (const item of envFileRaw) {
-      if (typeof item === 'string' && item.trim().length > 0) envFiles.push(item.trim())
+      if (typeof item === 'string' && item.trim().length > 0) envFileCandidates.push(item.trim())
       else if (typeof item === 'object' && item !== null && !Array.isArray(item)) {
         const file = asString((item as Raw).envFile)
-        if (file.trim().length > 0) envFiles.push(file.trim())
+        if (file.trim().length > 0) envFileCandidates.push(file.trim())
       }
     }
   }
-  for (const fileRaw of envFiles) {
+  // envFile entries stay as references: the file is read at every launch, so edits apply on the
+  // next start and its values (often secrets) are never copied into the plugin storage.
+  const envFiles: string[] = []
+  for (const fileRaw of envFileCandidates) {
     const resolved = resolveImportVars(fileRaw, ctx)
     unsupported.push(...resolved.unsupported)
     if (resolved.unsupported.length > 0) continue
     const abs = path.isAbsolute(resolved.text) ? resolved.text : path.resolve(ctx.workspaceFolder, resolved.text)
-    const content = readEnvFile(abs)
-    if (content === null) {
+    if (readEnvFile(abs) === null) {
       warnings.push(`envFile non trovato: ${fileRaw}`)
-      continue
     }
-    for (const [key, value] of Object.entries(parseEnvFile(content))) pairs.set(key, value)
+    if (!envFiles.includes(abs)) envFiles.push(abs)
   }
   const envRaw = asRecord(rec.env)
   if (envRaw) {
@@ -403,6 +375,7 @@ function buildEnvFromRecord(
   }
   return {
     env: [...pairs.entries()].map(([name, value]) => ({ name, secret: false, value })),
+    envFiles,
     unsupported
   }
 }
@@ -606,6 +579,7 @@ function mapLaunchConfig(
       args,
       cwd,
       env: envResult.env,
+      envFiles: envResult.envFiles,
       mode: 'direct',
       source
     })
@@ -705,6 +679,7 @@ function mapTask(
       args,
       cwd: taskCwd,
       env: envResult.env,
+      envFiles: envResult.envFiles,
       mode,
       source
     })
@@ -800,6 +775,7 @@ function comparableInput(input: ConfigInput): string {
     args: input.args,
     cwd: input.cwd,
     env: input.env.map((entry) => [entry.name, entry.secret === true, entry.value ?? '']),
+    envFiles: input.envFiles ?? [],
     mode: input.mode,
     allowMultiple: input.allowMultiple === true,
     autoRestart: input.autoRestart,
@@ -816,6 +792,7 @@ function comparableStored(config: StoredConfig): string {
     args: config.args,
     cwd: config.cwd,
     env: config.env.map((entry) => [entry.name, entry.secret, entry.value]),
+    envFiles: config.envFiles,
     mode: config.mode,
     allowMultiple: config.allowMultiple,
     autoRestart: config.autoRestart,

@@ -3,7 +3,7 @@
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import type { StoredConsoleTail } from './console-manager.ts'
 import type { AutoRestartMode, ConsoleLine, LineKind, RunState } from './protocol.ts'
-import { ENV_NAME_RE, clampInt, errorMessage, isRunState, normalizeSource } from './model.ts'
+import { ENV_NAME_RE, MAX_ENV_FILE_PATH, MAX_ENV_FILES, clampInt, errorMessage, isRunState, normalizeSource } from './model.ts'
 import type { StoredConfig, StoredEnv } from './model.ts'
 
 export const STORAGE_KEYS = {
@@ -72,6 +72,12 @@ function sanitizeStoredConfig(raw: unknown): StoredConfig | null {
   const command = str(rec.command)
   if (!id || !name || !command) return null
   const args = Array.isArray(rec.args) ? rec.args.filter((item): item is string => typeof item === 'string') : []
+  const envFiles = Array.isArray(rec.envFiles)
+    ? rec.envFiles
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0 && item.length <= MAX_ENV_FILE_PATH)
+        .map((item) => item.trim())
+        .slice(0, MAX_ENV_FILES)
+    : []
   const env: StoredEnv[] = []
   if (Array.isArray(rec.env)) {
     for (const item of rec.env) {
@@ -95,6 +101,7 @@ function sanitizeStoredConfig(raw: unknown): StoredConfig | null {
     args,
     cwd: str(rec.cwd),
     env,
+    envFiles,
     mode: rec.mode === 'shell' ? 'shell' : 'direct',
     allowMultiple: rec.allowMultiple === true,
     autoRestart: {

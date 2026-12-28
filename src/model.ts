@@ -24,6 +24,8 @@ export const MAX_CWD = 4096
 export const MAX_ENV = 128
 export const MAX_ENV_NAME = 128
 export const MAX_ENV_VALUE = 8192
+export const MAX_ENV_FILES = 8
+export const MAX_ENV_FILE_PATH = 4096
 export const MAX_LINE_CHARS = 8192
 export const MAX_LINES_PER_READ = 1000
 export const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -44,6 +46,8 @@ export interface StoredConfig {
   args: string[]
   cwd: string
   env: StoredEnv[]
+  /** Dotenv files read at spawn time (VS Code `envFile`); their contents are never persisted. */
+  envFiles: string[]
   mode: ExecMode
   allowMultiple: boolean
   autoRestart: AutoRestartConfig
@@ -67,6 +71,7 @@ export interface NormalizedConfigInput {
   args: string[]
   cwd: string
   env: NormalizedEnv[]
+  envFiles: string[]
   mode: ExecMode
   allowMultiple: boolean
   autoRestart: AutoRestartConfig
@@ -380,13 +385,37 @@ export function validateConfigInput(
     maxRestarts: clampInt(autoRestartRaw.maxRestarts, 5, 0, 100)
   }
 
+  const envFiles: string[] = []
+  if (raw.envFiles !== undefined && !Array.isArray(raw.envFiles)) {
+    fail('envFiles', 'I file .env devono essere una lista di percorsi')
+  } else if (Array.isArray(raw.envFiles)) {
+    if (raw.envFiles.length > MAX_ENV_FILES) fail('envFiles', `Troppi file .env (massimo ${MAX_ENV_FILES})`)
+    for (const item of raw.envFiles) {
+      if (typeof item !== 'string') {
+        fail('envFiles', 'Ogni percorso di file .env deve essere una stringa')
+        break
+      }
+      const trimmed = item.trim()
+      if (trimmed.length === 0) continue
+      if (trimmed.length > MAX_ENV_FILE_PATH) {
+        fail('envFiles', `Un percorso di file .env supera ${MAX_ENV_FILE_PATH} caratteri`)
+        break
+      }
+      if (/[\r\n\0]/.test(trimmed)) {
+        fail('envFiles', 'Un percorso di file .env contiene newline o NUL')
+        break
+      }
+      envFiles.push(trimmed)
+    }
+  }
+
   const allowMultiple = raw.allowMultiple === true
   const enabled = raw.enabled !== false
 
   if (errors.length > 0) return { errors }
   return {
     errors,
-    normalized: { name, description, group, command, args, cwd, env, mode, allowMultiple, autoRestart, enabled }
+    normalized: { name, description, group, command, args, cwd, env, envFiles, mode, allowMultiple, autoRestart, enabled }
   }
 }
 

@@ -551,6 +551,93 @@ test('resolves ${env:...} placeholders at spawn time and warns on missing variab
   }
 })
 
+test('reads envFiles at spawn time, keeps values out of storage and masks credentials', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-envfile-'))
+  const envPath = path.join(workspace, '.env')
+  fs.writeFileSync(envPath, 'FROM_FILE=first-value\nSECURE_API_TOKEN=hidden-token-123456\nOVERRIDDEN=from-file\n')
+  const host = mockHost({ settings: { confirmStop: false, stopGraceMs: 400 } })
+  const worker = await mountWorker(main, { host })
+  try {
+    const id = await saveConfig(
+      worker,
+      configInput({
+        name: 'Env file',
+        ...nodeScript(
+          'console.log("file=" + process.env.FROM_FILE + ";secret=" + process.env.SECURE_API_TOKEN + ";over=" + process.env.OVERRIDDEN)'
+        ),
+        cwd: workspace,
+        envFiles: ['.env'],
+        env: [{ name: 'OVERRIDDEN', secret: false, value: 'from-config' }]
+      })
+    )
+    const storedRaw = JSON.stringify(host.data().storage.configs)
+    assert.equal(storedRaw.includes('hidden-token'), false)
+    assert.equal(storedRaw.includes('first-value'), false)
+    assert.ok(storedRaw.includes('.env'))
+
+    const started = await worker.request('launcher.start', { configId: id })
+    assert.equal(started.ok, true)
+    await waitFor('first envFile run finished', async () => {
+      const snap: Snapshot = await worker.request('launcher.snapshot')
+      return snap.consoles.find((c) => c.consoleId === started.consoleId)?.active === false
+    })
+    const first = fullText((await readConsole(worker, started.consoleId!)).lines)
+    assert.ok(first.includes('file=first-value'))
+    assert.ok(first.includes('over=from-config'))
+    assert.ok(first.includes('secret=••••'))
+    assert.equal(first.includes('hidden-token-123456'), false)
+
+    fs.writeFileSync(envPath, 'FROM_FILE=second-value\nSECURE_API_TOKEN=other-token-654321\nOVERRIDDEN=from-file\n')
+    const again = await worker.request('launcher.start', { configId: id })
+    assert.equal(again.ok, true)
+    await waitFor('second envFile run finished', async () => {
+      const snap: Snapshot = await worker.request('launcher.snapshot')
+      return snap.consoles.find((c) => c.consoleId === again.consoleId)?.active === false
+    })
+    const second = fullText((await readConsole(worker, again.consoleId!)).lines)
+    assert.ok(second.includes('file=second-value'))
+    assert.ok(second.includes('over=from-config'))
+    assert.equal(second.includes('other-token-654321'), false)
+  } finally {
+    await worker.deactivate()
+    fs.rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('warns in the console when an envFile is missing at launch', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-envmissing-'))
+  const host = mockHost({ settings: { confirmStop: false, stopGraceMs: 400 } })
+  const worker = await mountWorker(main, { host })
+  try {
+    const id = await saveConfig(
+      worker,
+      configInput({
+        name: 'Missing env file',
+        ...nodeScript('console.log("started-ok")'),
+        cwd: workspace,
+        envFiles: ['nope.env']
+      })
+    )
+    const started = await worker.request('launcher.start', { configId: id })
+    assert.equal(started.ok, true)
+    await waitFor('missing envFile run finished', async () => {
+      const snap: Snapshot = await worker.request('launcher.snapshot')
+      return snap.consoles.find((c) => c.consoleId === started.consoleId)?.active === false
+    })
+    const read = await readConsole(worker, started.consoleId!)
+    const text = fullText(read.lines)
+    assert.ok(text.includes('started-ok'))
+    assert.ok(
+      read.lines.some(
+        (line) => line.k === 'sys' && line.text.includes('File .env non trovato') && line.text.includes(path.join(workspace, 'nope.env'))
+      )
+    )
+  } finally {
+    await worker.deactivate()
+    fs.rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
 test('AI suggest validates provider output, uses the env key and never sends secrets', async () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-ai-'))
   fs.writeFileSync(

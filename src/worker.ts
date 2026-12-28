@@ -30,10 +30,11 @@ import {
 } from './ai.ts'
 import { ConfigurationManager } from './config-manager.ts'
 import { gatherProjectContext } from './context.ts'
+import { isSensitiveVarName, parseEnvFile } from './dotenv.ts'
 import { buildImportPlan } from './vscode.ts'
 import { ConsoleManager } from './console-manager.ts'
 import type { StoredConfig } from './model.ts'
-import { errorMessage, parseSettings, secretKey } from './model.ts'
+import { errorMessage, expandHome, parseSettings, secretKey, substituteEnvVars } from './model.ts'
 import type { HistoryEntry } from './persistence.ts'
 import {
   SaveQueue,
@@ -253,7 +254,31 @@ class WorkerRuntime {
 
   private async resolveEnv(config: StoredConfig): Promise<ResolvedEnv> {
     const env: Record<string, string> = {}
+    const filesEnv: Record<string, string> = {}
     const secrets: string[] = []
+    const warnings: string[] = []
+    const processEnv = process.env as Record<string, string>
+    for (const rawPath of config.envFiles ?? []) {
+      let filePath = substituteEnvVars(rawPath, processEnv)
+      filePath = expandHome(filePath, os.homedir())
+      if (!path.isAbsolute(filePath)) filePath = path.resolve(config.cwd || os.homedir(), filePath)
+      let content: string
+      try {
+        content = fs.readFileSync(filePath, 'utf8')
+      } catch {
+        warnings.push(`File .env non trovato o non leggibile: ${filePath}`)
+        continue
+      }
+      if (content.length > 512 * 1024) {
+        content = content.slice(0, 512 * 1024)
+        warnings.push(`File .env troncato a 512 KiB: ${filePath}`)
+      }
+      for (const [key, value] of Object.entries(parseEnvFile(content))) {
+        filesEnv[key] = value
+        // Env-file values are read live and never stored; credential-looking values are masked.
+        if (isSensitiveVarName(key) && value.length >= 6 && !secrets.includes(value)) secrets.push(value)
+      }
+    }
     for (const entry of config.env) {
       if (!entry.secret) {
         env[entry.name] = entry.value
@@ -267,9 +292,9 @@ class WorkerRuntime {
       }
       if (value === null) return { env, secrets, error: `Valore secret mancante per ${entry.name}` }
       env[entry.name] = value
-      if (value.length > 0) secrets.push(value)
+      if (value.length > 0 && !secrets.includes(value)) secrets.push(value)
     }
-    return { env, secrets }
+    return { env, filesEnv, secrets, ...(warnings.length > 0 ? { warnings } : {}) }
   }
 
   private async snapshot(): Promise<Snapshot> {

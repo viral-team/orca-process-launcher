@@ -36,6 +36,8 @@ export interface ConfigDTO {
   args: string[]
   cwd: string
   env: EnvEntryDTO[]
+  /** Dotenv files read at every launch (absolute, or relative to the working directory). */
+  envFiles: string[]
   mode: ExecMode
   allowMultiple: boolean
   autoRestart: AutoRestartConfig
@@ -56,6 +58,7 @@ export interface ConfigInput {
   args: string[]
   cwd: string
   env: { name: string; secret: boolean; value: string | null }[]
+  envFiles?: string[]
   mode: ExecMode
   allowMultiple: boolean
   autoRestart: AutoRestartConfig

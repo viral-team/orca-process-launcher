@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { assert, test } from 'orca/testing'
-import { buildImportPlan, parseEnvFile, parseJsonc, resolveImportVars } from './vscode.ts'
+import { parseEnvFile } from './dotenv.ts'
+import { buildImportPlan, parseJsonc, resolveImportVars } from './vscode.ts'
 import type { StoredConfig } from './model.ts'
 
 function tempWorkspace(): string {
@@ -22,6 +23,7 @@ function stored(overrides: Partial<StoredConfig>): StoredConfig {
     args: ['old.js'],
     cwd: '',
     env: [],
+    envFiles: [],
     mode: 'direct',
     allowMultiple: false,
     autoRestart: { mode: 'never', delayMs: 1000, maxRestarts: 5 },
@@ -140,10 +142,10 @@ test('maps launch.json node, npm, python and reports unsupported entries', () =>
   assert.deepEqual(node.input?.args, [path.join(workspace, 'server.js'), '--port', '3000'])
   assert.equal(node.input?.cwd, workspace)
   assert.deepEqual(node.input?.env, [
-    { name: 'DB_URL', secret: false, value: 'postgres://db' },
     { name: 'NODE_ENV', secret: false, value: 'development' },
     { name: 'API_TOKEN', secret: false, value: '${env:API_TOKEN}' }
   ])
+  assert.deepEqual(node.input?.envFiles, [path.join(workspace, '.env')])
   assert.deepEqual(node.input?.source, { file: 'launch.json', name: 'Node App' })
   assert.equal(node.input?.group, 'VS Code')
   assert.ok(node.warnings.some((warning) => warning.includes('preLaunchTask "build"')))
@@ -345,5 +347,62 @@ test('import plan detects exists, changed and name conflicts', () => {
   assert.equal(other?.status, 'conflict')
   assert.ok(other?.reason?.includes('esistente'))
   assert.ok(other?.reason?.includes('"Other"'))
+  fs.rmSync(workspace, { recursive: true, force: true })
+})
+
+test('envFile entries stay references; missing files warn and old snapshots count as changed', () => {
+  const workspace = tempWorkspace()
+  const launchText = JSON.stringify({
+    configurations: [
+      {
+        name: 'Multi env',
+        type: 'node',
+        request: 'launch',
+        program: 'app.js',
+        envFile: ['${workspaceFolder}/.env', 'missing.env', { envFile: '${workspaceFolder}/extra.env' }],
+        env: { DIRECT: 'yes' }
+      }
+    ]
+  })
+  const plan = buildImportPlan({
+    workspaceFolder: workspace,
+    platform: 'linux',
+    launchText,
+    tasksText: null,
+    existing: [],
+    homeDir: os.homedir(),
+    readEnvFile: (abs) => (abs.endsWith('missing.env') ? null : 'ANYTHING=1\n')
+  })
+  const entry = plan.entries[0]
+  assert.equal(entry?.status, 'new')
+  assert.deepEqual(entry?.input?.env, [{ name: 'DIRECT', secret: false, value: 'yes' }])
+  assert.deepEqual(entry?.input?.envFiles, [path.join(workspace, '.env'), path.join(workspace, 'missing.env'), path.join(workspace, 'extra.env')])
+  assert.ok(entry?.warnings.some((warning) => warning.includes('envFile non trovato') && warning.includes('missing.env')))
+
+  const legacy = stored({
+    id: 'cfg-legacy',
+    name: 'Multi env',
+    description: 'Importato da .vscode/launch.json (tipo node)',
+    group: 'VS Code',
+    command: 'node',
+    args: [path.join(workspace, 'app.js')],
+    cwd: workspace,
+    env: [
+      { name: 'ANYTHING', secret: false, value: '1' },
+      { name: 'DIRECT', secret: false, value: 'yes' }
+    ],
+    envFiles: [],
+    source: { file: 'launch.json', name: 'Multi env' }
+  })
+  const replan = buildImportPlan({
+    workspaceFolder: workspace,
+    platform: 'linux',
+    launchText,
+    tasksText: null,
+    existing: [legacy],
+    homeDir: os.homedir(),
+    readEnvFile: (abs) => (abs.endsWith('missing.env') ? null : 'ANYTHING=1\n')
+  })
+  assert.equal(replan.entries[0]?.status, 'changed')
   fs.rmSync(workspace, { recursive: true, force: true })
 })

@@ -167,6 +167,7 @@ export function suggestionToInput(raw: Record<string, unknown>, workspacePath: s
     args,
     cwd,
     env,
+    envFiles: [],
     mode: raw.mode === 'shell' ? 'shell' : 'direct',
     allowMultiple: raw.allowMultiple === true,
     autoRestart: { mode: 'never', delayMs: 1000, maxRestarts: 5 },

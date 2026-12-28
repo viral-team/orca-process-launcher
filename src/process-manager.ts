@@ -16,7 +16,10 @@ import { LineSplitter } from './output.ts'
 
 export interface ResolvedEnv {
   env: Record<string, string>
+  /** Values read from `.env` files at spawn time; config `env` entries override them. */
+  filesEnv?: Record<string, string>
   secrets: string[]
+  warnings?: string[]
   error?: string
 }
 
@@ -259,6 +262,7 @@ export class ProcessManager {
       })
       const display = describeLaunch(config, this.platform)
       this.deps.consoles.system(consoleId, `Avvio: ${redact(display)} (${config.mode})`)
+      for (const warning of resolved.warnings ?? []) this.deps.consoles.system(consoleId, warning)
       const run: ActiveRun = {
         runId,
         configId: config.id,
@@ -293,7 +297,7 @@ export class ProcessManager {
       for (const [key, value] of Object.entries(resolved.env)) {
         configEnv[key] = substituteEnvVars(value, baseEnv, missingEnv)
       }
-      const env: Record<string, string> = { ...baseEnv, ...configEnv }
+      const env: Record<string, string> = { ...baseEnv, ...(resolved.filesEnv ?? {}), ...configEnv }
       const cwdText = substituteEnvVars(config.cwd, env, missingEnv)
       const command = substituteEnvVars(config.command, env, missingEnv)
       const configArgs = config.args.map((arg) => substituteEnvVars(arg, env, missingEnv))

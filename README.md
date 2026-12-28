@@ -33,8 +33,12 @@ launch configurations.
   example a `debugpy` configuration with `module: "uvicorn"` runs `python -m uvicorn …`.
   `attach` requests, browser debuggers and unsupported variables are reported, not imported.
   `${workspaceFolder}` is resolved at import; `${env:NAME}` stays in the configuration and is
-  resolved at spawn time. Re-import shows new / present / changed / conflict entries; imported
-  configurations remember their source and are never executed on import.
+  resolved at spawn time. `envFile` entries (`launch.json`) become live references: the `.env`
+  file is read at every launch, so edits apply on the next start and its values (often secrets)
+  are never copied into the plugin storage or shown in the editor; credential-looking keys from
+  the file are masked in console output. Explicit configuration variables override `.env`
+  values. Re-import shows new / present / changed / conflict entries; imported configurations
+  remember their source and are never executed on import.
 - **AI suggestions** (optional, off until configured): an OpenAI-compatible Chat Completions
   endpoint (Ollama, LM Studio, OpenRouter, OpenAI, ...) proposes launch configurations from a
   bounded workspace context (file listing + `package.json`, `pyproject.toml`, `Cargo.toml`,
