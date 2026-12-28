@@ -1,9 +1,36 @@
 // Worker entry: composes the Configuration Manager, Process Manager, Console Manager, Output
 // Stream Handler and Persistence Layer, and exposes them to the HTML panel through plugin requests.
+import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { ConfigSaveResult, ConsoleReadResult, OpResult, Snapshot, StartResult } from './protocol.ts'
+import type {
+  AiContextResult,
+  AiKeySource,
+  AiSetKeyResult,
+  AiStatus,
+  AiSuggestResult,
+  ConfigSaveResult,
+  ConsoleReadResult,
+  FieldError,
+  ImportPreview,
+  ImportResult,
+  OpResult,
+  Snapshot,
+  StartResult,
+  WorkspaceListResult
+} from './protocol.ts'
+import {
+  AI_SECRET_KEY,
+  buildMessages,
+  buildSuggestions,
+  callChatCompletion,
+  isLocalEndpoint,
+  parseSuggestions
+} from './ai.ts'
 import { ConfigurationManager } from './config-manager.ts'
+import { gatherProjectContext } from './context.ts'
+import { buildImportPlan } from './vscode.ts'
 import { ConsoleManager } from './console-manager.ts'
 import type { StoredConfig } from './model.ts'
 import { errorMessage, parseSettings, secretKey } from './model.ts'
@@ -281,6 +308,227 @@ class WorkerRuntime {
     return result
   }
 
+  private checkWorkspacePath(raw: unknown): { ok: true; dir: string } | { ok: false; error: string } {
+    const input = typeof raw === 'string' ? raw.trim() : ''
+    if (input.length === 0) return { ok: false, error: 'Percorso del workspace mancante' }
+    if (!path.isAbsolute(input)) return { ok: false, error: 'Indica un percorso assoluto della cartella del workspace' }
+    const dir = path.resolve(input)
+    try {
+      if (!fs.statSync(dir).isDirectory()) return { ok: false, error: 'Il percorso indicato non è una cartella' }
+    } catch {
+      return { ok: false, error: `Cartella non trovata: ${dir}` }
+    }
+    return { ok: true, dir }
+  }
+
+  private readOptionalText(file: string, maxBytes: number): { text: string | null; tooBig: boolean } {
+    try {
+      const stat = fs.statSync(file)
+      if (!stat.isFile()) return { text: null, tooBig: false }
+      if (stat.size > maxBytes) return { text: null, tooBig: true }
+      return { text: fs.readFileSync(file, 'utf8'), tooBig: false }
+    } catch {
+      return { text: null, tooBig: false }
+    }
+  }
+
+  private scanWorkspace(rawPath: unknown): ImportPreview {
+    const checked = this.checkWorkspacePath(rawPath)
+    if (!checked.ok) {
+      return { ok: false, workspacePath: typeof rawPath === 'string' ? rawPath : '', entries: [], notes: [], error: checked.error }
+    }
+    const dir = checked.dir
+    const maxBytes = 512 * 1024
+    const launch = this.readOptionalText(path.join(dir, '.vscode', 'launch.json'), maxBytes)
+    const tasks = this.readOptionalText(path.join(dir, '.vscode', 'tasks.json'), maxBytes)
+    const plan = buildImportPlan({
+      workspaceFolder: dir,
+      platform: process.platform,
+      launchText: launch.text,
+      tasksText: tasks.text,
+      existing: this.configManager.list(),
+      homeDir: os.homedir(),
+      readEnvFile: (absolutePath) => this.readOptionalText(absolutePath, 64 * 1024).text
+    })
+    if (launch.tooBig) plan.notes.push('.vscode/launch.json supera 512 KiB e non è stato letto')
+    if (tasks.tooBig) plan.notes.push('.vscode/tasks.json supera 512 KiB e non è stato letto')
+    return { ok: true, workspacePath: dir, entries: plan.entries, notes: plan.notes }
+  }
+
+  private async importFromVscode(input: {
+    workspacePath: string
+    keys: string[]
+    updateExisting?: boolean
+  }): Promise<ImportResult> {
+    const preview = this.scanWorkspace(input.workspacePath)
+    if (!preview.ok) {
+      return { ok: false, imported: 0, updated: 0, skipped: 0, errors: [], error: preview.error }
+    }
+    const wanted = new Set(Array.isArray(input.keys) ? input.keys.filter((key) => typeof key === 'string') : [])
+    let imported = 0
+    let updated = 0
+    let skipped = 0
+    const errors: FieldError[] = []
+    for (const entry of preview.entries) {
+      if (!wanted.has(entry.key)) continue
+      if (entry.status === 'new' && entry.input) {
+        const result = await this.configManager.save(entry.input)
+        if (result.ok) imported += 1
+        else {
+          skipped += 1
+          errors.push(...(result.errors ?? [{ field: entry.name, message: 'Salvataggio fallito' }]))
+        }
+      } else if (entry.status === 'changed' && input.updateExisting === true && entry.existingId && entry.input) {
+        const result = await this.configManager.save({ ...entry.input, id: entry.existingId })
+        if (result.ok) updated += 1
+        else {
+          skipped += 1
+          errors.push(...(result.errors ?? [{ field: entry.name, message: 'Aggiornamento fallito' }]))
+        }
+      } else {
+        skipped += 1
+      }
+    }
+    if (imported + updated > 0) this.flushBroadcastNow()
+    return { ok: true, imported, updated, skipped, errors }
+  }
+
+  private async workspaceList(): Promise<WorkspaceListResult> {
+    try {
+      const [listed, context] = await Promise.all([
+        this.orca.host.call('workspace.list', {}),
+        this.orca.host.call('workspace.readContext', {}).catch(() => null)
+      ])
+      const focusedId = context && typeof context.workspaceId === 'string' ? context.workspaceId : null
+      const workspaces = listed.workspaces
+        .filter((workspace) => workspace.hostId === 'local' || workspace.hostId === null)
+        .slice(0, 50)
+        .map((workspace) => ({
+          id: workspace.id,
+          name: workspace.name,
+          path: workspace.path,
+          focused: focusedId !== null && workspace.id === focusedId,
+          hostId: workspace.hostId
+        }))
+        .sort((a, b) => Number(b.focused) - Number(a.focused) || a.name.localeCompare(b.name, 'it'))
+      return { ok: true, workspaces }
+    } catch (error) {
+      return { ok: false, workspaces: [], error: errorMessage(error) }
+    }
+  }
+
+  private async aiKey(): Promise<{ key: string; source: AiKeySource }> {
+    try {
+      const stored = await this.orca.secrets.get(AI_SECRET_KEY)
+      if (typeof stored === 'string' && stored.length > 0) return { key: stored, source: 'secret' }
+    } catch (error) {
+      this.orca.log(`ai key read failed: ${errorMessage(error)}`)
+    }
+    const fromEnv = process.env[this.settings.aiApiKeyEnv]
+    if (typeof fromEnv === 'string' && fromEnv.length > 0) return { key: fromEnv, source: 'env' }
+    return { key: '', source: 'none' }
+  }
+
+  private async aiStatus(): Promise<AiStatus> {
+    const { source } = await this.aiKey()
+    let validUrl = false
+    try {
+      const url = new URL(this.settings.aiBaseUrl)
+      validUrl = url.protocol === 'http:' || url.protocol === 'https:'
+    } catch {
+      validUrl = false
+    }
+    const needsKey = !isLocalEndpoint(this.settings.aiBaseUrl)
+    const ready = validUrl && this.settings.aiModel.length > 0 && (!needsKey || source !== 'none')
+    return {
+      baseUrl: this.settings.aiBaseUrl,
+      model: this.settings.aiModel,
+      apiKeyEnv: this.settings.aiApiKeyEnv,
+      keySource: source,
+      ready,
+      needsKey
+    }
+  }
+
+  private async aiContext(rawPath: unknown): Promise<AiContextResult> {
+    const checked = this.checkWorkspacePath(rawPath)
+    if (!checked.ok) return { ok: false, error: checked.error }
+    try {
+      const project = gatherProjectContext(checked.dir, this.configManager.list())
+      return { ok: true, context: project.summary }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) }
+    }
+  }
+
+  private async aiSuggest(rawPath: unknown): Promise<AiSuggestResult> {
+    const checked = this.checkWorkspacePath(rawPath)
+    if (!checked.ok) return { ok: false, suggestions: [], error: checked.error }
+    const dir = checked.dir
+    const status = await this.aiStatus()
+    const project = gatherProjectContext(dir, this.configManager.list())
+    if (!status.ready) {
+      let error = 'Configurazione AI incompleta: controlla base URL e modello nelle impostazioni del plugin'
+      try {
+        const url = new URL(status.baseUrl)
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('protocol')
+      } catch {
+        error = `Endpoint AI non valido: "${status.baseUrl}" (imposta un URL http:// o https:// nelle impostazioni del plugin)`
+      }
+      if (error.startsWith('Configurazione AI') && status.needsKey && status.keySource === 'none') {
+        error = `Chiave API mancante: salvala nel pannello oppure imposta la variabile d'ambiente ${status.apiKeyEnv}`
+      }
+      return { ok: false, suggestions: [], context: project.summary, error }
+    }
+    const { key } = await this.aiKey()
+    const messages = buildMessages(project)
+    let content: string
+    try {
+      content = await callChatCompletion({
+        baseUrl: this.settings.aiBaseUrl,
+        model: this.settings.aiModel,
+        apiKey: key,
+        messages
+      })
+    } catch (error) {
+      return { ok: false, suggestions: [], context: project.summary, error: errorMessage(error) }
+    }
+    const parsed = parseSuggestions(content)
+    if (!parsed.ok) {
+      return { ok: false, suggestions: [], context: project.summary, error: parsed.error }
+    }
+    const suggestions = buildSuggestions(parsed.items, {
+      workspacePath: dir,
+      existing: this.configManager.list(),
+      homeDir: os.homedir()
+    })
+    return { ok: true, suggestions, context: project.summary, model: status.model }
+  }
+
+  private async setAiKey(input: { value: string }): Promise<AiSetKeyResult> {
+    const value = typeof input?.value === 'string' ? input.value.trim() : ''
+    if (value.length === 0) return { ok: false, error: 'Chiave API vuota' }
+    if (value.length > 4096) return { ok: false, error: 'Chiave API troppo lunga' }
+    try {
+      await this.orca.secrets.set(AI_SECRET_KEY, value)
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        error: `Impossibile salvare la chiave cifrata (${errorMessage(error)}). Su Linux senza portachiavi usa la variabile d'ambiente ${this.settings.aiApiKeyEnv}.`
+      }
+    }
+  }
+
+  private async clearAiKey(): Promise<AiSetKeyResult> {
+    try {
+      await this.orca.secrets.delete(AI_SECRET_KEY)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: `Impossibile rimuovere la chiave: ${errorMessage(error)}` }
+    }
+  }
+
   private registerHandlers(): void {
     this.orca.panels.handle('launcher.snapshot', async () => {
       await this.ready
@@ -297,6 +545,38 @@ class WorkerRuntime {
     this.orca.panels.handle('config.duplicate', async (input) => {
       await this.ready
       return this.configManager.duplicate(input.id)
+    })
+    this.orca.panels.handle('workspaces.list', async () => {
+      await this.ready
+      return this.workspaceList()
+    })
+    this.orca.panels.handle('vscode.scan', async (input) => {
+      await this.ready
+      return this.scanWorkspace(input?.workspacePath)
+    })
+    this.orca.panels.handle('vscode.import', async (input) => {
+      await this.ready
+      return this.importFromVscode(input)
+    })
+    this.orca.panels.handle('ai.status', async () => {
+      await this.ready
+      return this.aiStatus()
+    })
+    this.orca.panels.handle('ai.context', async (input) => {
+      await this.ready
+      return this.aiContext(input?.workspacePath)
+    })
+    this.orca.panels.handle('ai.suggest', async (input) => {
+      await this.ready
+      return this.aiSuggest(input?.workspacePath)
+    })
+    this.orca.panels.handle('ai.setKey', async (input) => {
+      await this.ready
+      return this.setAiKey(input)
+    })
+    this.orca.panels.handle('ai.clearKey', async () => {
+      await this.ready
+      return this.clearAiKey()
     })
     this.orca.panels.handle('launcher.start', async (input) => {
       await this.ready

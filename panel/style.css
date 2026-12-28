@@ -602,3 +602,202 @@ body {
   z-index: 30;
   box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
 }
+
+/* ---- tool views: VS Code import & AI suggestions ---- */
+.pl-tool-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.pl-tool-intro {
+  margin-bottom: 8px;
+}
+.pl-ws-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.pl-ws-row .pl-input {
+  flex: 1 1 auto;
+}
+.pl-import-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--orca-muted-foreground);
+  margin: 8px 0 4px;
+}
+.pl-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--orca-primary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.pl-link-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.pl-link-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.pl-import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+}
+.pl-import-item {
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pl-import-item.is-exists,
+.pl-import-item.is-unsupported {
+  opacity: 0.75;
+}
+.pl-import-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pl-import-item-head input[type='checkbox'] {
+  accent-color: var(--orca-primary);
+  margin: 0;
+  flex: 0 0 auto;
+}
+.pl-import-name {
+  font-weight: 600;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.pl-import-file {
+  color: var(--orca-muted-foreground);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.pl-badge {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 8px;
+  border: 1px solid var(--orca-border);
+  white-space: nowrap;
+  flex: 0 0 auto;
+  line-height: 15px;
+}
+.pl-badge-new {
+  color: var(--pl-success);
+  border-color: var(--pl-success);
+}
+.pl-badge-exists {
+  color: var(--orca-muted-foreground);
+}
+.pl-badge-changed {
+  color: var(--pl-warning);
+  border-color: var(--pl-warning);
+}
+.pl-badge-conflict {
+  color: var(--pl-danger);
+  border-color: var(--pl-danger);
+}
+.pl-badge-unsupported {
+  color: var(--orca-muted-foreground);
+  border-style: dashed;
+}
+.pl-import-cmd {
+  font-family: var(--orca-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--orca-foreground);
+  opacity: 0.9;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pl-import-reason {
+  font-size: 11px;
+  color: var(--orca-foreground);
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+.pl-import-warn {
+  font-size: 10.5px;
+  color: var(--pl-warning);
+  overflow-wrap: anywhere;
+}
+.pl-import-err {
+  font-size: 10.5px;
+  color: var(--pl-danger);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.pl-import-note {
+  font-size: 10.5px;
+  color: var(--orca-muted-foreground);
+  margin-bottom: 3px;
+}
+.pl-tool-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.pl-ok {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--pl-success);
+  border-radius: var(--orca-radius, 6px);
+  color: var(--pl-success);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.pl-tool-section {
+  margin-bottom: 6px;
+}
+.pl-ai-summary {
+  font-size: 11.5px;
+  color: var(--orca-muted-foreground);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow-wrap: anywhere;
+}
+.pl-context-box {
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  padding: 6px 7px;
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pl-context-line {
+  font-size: 11.5px;
+}
+.pl-context-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.pl-file-chip {
+  font-family: var(--orca-font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border: 1px solid var(--orca-border);
+  border-radius: 4px;
+  color: var(--orca-muted-foreground);
+}

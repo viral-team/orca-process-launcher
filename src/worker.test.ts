@@ -1,5 +1,8 @@
 // Integration tests through Orca's mountWorker + mockHost with real child processes.
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { ConfigInput, ConsoleLine, Snapshot } from './protocol.ts'
 import * as main from './worker.ts'
@@ -424,5 +427,276 @@ test('reconciles a verified orphan pid on startup and leaves an unverifiable one
         }
       }
     }
+  }
+})
+
+test('scans and imports .vscode launch.json/tasks.json, detects changes and conflicts', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-vscode-'))
+  fs.mkdirSync(path.join(workspace, '.vscode'), { recursive: true })
+  const launchPath = path.join(workspace, '.vscode', 'launch.json')
+  const tasksPath = path.join(workspace, '.vscode', 'tasks.json')
+  const v1 = `{
+    // commento
+    "version": "0.2.0",
+    "configurations": [
+      { "name": "App", "type": "node", "request": "launch", "program": "\${workspaceFolder}/app.js", "args": ["--port", "3000"] },
+      { "name": "Attach", "type": "node", "request": "attach" }
+    ],
+  }`
+  fs.writeFileSync(launchPath, v1)
+  fs.writeFileSync(
+    tasksPath,
+    JSON.stringify({ version: '2.0.0', tasks: [{ label: 'build', type: 'shell', command: 'echo', args: ['build'] }] })
+  )
+  const host = mockHost({ settings: { confirmStop: false } })
+  const worker = await mountWorker(main, { host })
+  try {
+    const preview = await worker.request('vscode.scan', { workspacePath: workspace })
+    assert.equal(preview.ok, true, preview.error)
+    const app = preview.entries.find((entry) => entry.name === 'App')
+    assert.ok(app)
+    assert.equal(app.status, 'new')
+    assert.equal(app.input?.cwd, workspace)
+    assert.equal(preview.entries.find((entry) => entry.name === 'Attach')?.status, 'unsupported')
+    const build = preview.entries.find((entry) => entry.name === 'build')
+    assert.ok(build)
+    assert.equal(build.status, 'new')
+
+    const imported = await worker.request('vscode.import', { workspacePath: workspace, keys: [app.key, build.key] })
+    assert.equal(imported.ok, true)
+    assert.equal(imported.imported, 2)
+    const snap1: Snapshot = await worker.request('launcher.snapshot')
+    assert.equal(snap1.configs.length, 2)
+    const savedApp = snap1.configs.find((config) => config.name === 'App')
+    assert.deepEqual(savedApp?.source, { file: 'launch.json', name: 'App' })
+
+    const preview2 = await worker.request('vscode.scan', { workspacePath: workspace })
+    assert.equal(preview2.entries.find((entry) => entry.name === 'App')?.status, 'exists')
+    assert.equal(preview2.entries.find((entry) => entry.name === 'build')?.status, 'exists')
+
+    const v2 = JSON.stringify({
+      configurations: [
+        { name: 'App', type: 'node', request: 'launch', program: '${workspaceFolder}/app.js', args: ['--port', '4000'] },
+        { name: 'New one', type: 'npm', request: 'launch', command: 'run', scriptName: 'test' }
+      ]
+    })
+    fs.writeFileSync(launchPath, v2)
+    const manual = await worker.request(
+      'config.save',
+      configInput({ name: 'New one', command: 'echo', args: ['manual'] })
+    )
+    assert.equal(manual.ok, true)
+    const preview3 = await worker.request('vscode.scan', { workspacePath: workspace })
+    const changed = preview3.entries.find((entry) => entry.name === 'App')
+    assert.equal(changed?.status, 'changed')
+    assert.equal(changed?.existingId, savedApp?.id)
+    assert.equal(preview3.entries.find((entry) => entry.name === 'New one')?.status, 'conflict')
+
+    const skip = await worker.request('vscode.import', { workspacePath: workspace, keys: [changed!.key], updateExisting: false })
+    assert.equal(skip.updated, 0)
+    assert.equal(skip.skipped, 1)
+    const apply = await worker.request('vscode.import', { workspacePath: workspace, keys: [changed!.key], updateExisting: true })
+    assert.equal(apply.updated, 1)
+    const snap2: Snapshot = await worker.request('launcher.snapshot')
+    assert.deepEqual(snap2.configs.find((config) => config.id === savedApp?.id)?.args, [
+      path.join(workspace, 'app.js'),
+      '--port',
+      '4000'
+    ])
+
+    const missing = await worker.request('vscode.scan', { workspacePath: '/definitely/not/here' })
+    assert.equal(missing.ok, false)
+  } finally {
+    await worker.deactivate()
+    fs.rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('resolves ${env:...} placeholders at spawn time and warns on missing variables', async () => {
+  const host = mockHost({ settings: { confirmStop: false, stopGraceMs: 400 } })
+  const previous = process.env.PL_TEST_EXTRA
+  process.env.PL_TEST_EXTRA = 'extra-value'
+  const worker = await mountWorker(main, { host })
+  try {
+    const script =
+      'console.log("arg=" + process.argv[1] + ";missing=" + JSON.stringify(process.argv[2]) + ";cfg=" + process.env.FROM_ENV)'
+    const id = await saveConfig(
+      worker,
+      configInput({
+        name: 'Env placeholder',
+        command: process.execPath,
+        args: ['-e', script, '${env:PL_TEST_EXTRA}', '${env:PL_TEST_MISSING}'],
+        env: [
+          { name: 'FROM_ENV', secret: false, value: '${env:PL_TEST_EXTRA}-cfg' },
+          { name: 'SECOND', secret: false, value: 'plain' }
+        ]
+      })
+    )
+    const storedRaw = JSON.stringify(host.data().storage.configs)
+    assert.equal(storedRaw.includes('extra-value'), false)
+    const started = await worker.request('launcher.start', { configId: id })
+    assert.equal(started.ok, true)
+    await waitFor('env run finished', async () => {
+      const snap: Snapshot = await worker.request('launcher.snapshot')
+      return snap.consoles.find((c) => c.consoleId === started.consoleId)?.active === false
+    })
+    const read = await readConsole(worker, started.consoleId!)
+    const text = fullText(read.lines)
+    assert.ok(text.includes('arg=extra-value;missing="";cfg=extra-value-cfg'))
+    assert.ok(read.lines.some((line) => line.k === 'sys' && line.text.includes('PL_TEST_MISSING')))
+  } finally {
+    await worker.deactivate()
+    if (previous === undefined) delete process.env.PL_TEST_EXTRA
+    else process.env.PL_TEST_EXTRA = previous
+  }
+})
+
+test('AI suggest validates provider output, uses the env key and never sends secrets', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-ai-'))
+  fs.writeFileSync(
+    path.join(workspace, 'package.json'),
+    JSON.stringify({ name: 'demo', scripts: { dev: 'vite' }, dependencies: { vite: '^5.0.0' } })
+  )
+  const host = mockHost({
+    settings: {
+      confirmStop: false,
+      aiBaseUrl: 'https://api.example.test/v1',
+      aiModel: 'test-model',
+      aiApiKeyEnv: 'PL_AI_KEY'
+    }
+  })
+  const previousFetch = globalThis.fetch
+  const previousKey = process.env.PL_AI_KEY
+  process.env.PL_AI_KEY = 'sk-test-secret-key'
+  let captured: { url: string; headers: Record<string, string>; body: string } | null = null
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    captured = {
+      url: String(input),
+      headers: (init?.headers ?? {}) as Record<string, string>,
+      body: String(init?.body ?? '')
+    }
+    const content = JSON.stringify([
+      {
+        name: 'Dev server',
+        description: 'Avvia Vite',
+        command: 'npm',
+        args: ['run', 'dev'],
+        cwd: '',
+        env: [{ name: 'PORT', value: '5173' }],
+        mode: 'direct',
+        reason: 'script dev in package.json'
+      },
+      { name: 'Missing command', command: '', reason: 'invalido' },
+      { name: 'Existing', command: 'echo', args: ['x'], reason: 'duplicato' }
+    ])
+    return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
+  }) as typeof fetch
+  const worker = await mountWorker(main, { host })
+  try {
+    const existingId = await saveConfig(
+      worker,
+      configInput({
+        name: 'Existing',
+        command: 'echo',
+        args: ['x'],
+        env: [{ name: 'SECRET_ENV', secret: true, value: 'TOP-SECRET-VALUE' }]
+      })
+    )
+    assert.ok(existingId)
+    const status = await worker.request('ai.status')
+    assert.equal(status.keySource, 'env')
+    assert.equal(status.ready, true)
+
+    const result = await worker.request('ai.suggest', { workspacePath: workspace })
+    assert.equal(result.ok, true, result.error)
+    assert.ok(captured)
+    assert.equal(captured!.url, 'https://api.example.test/v1/chat/completions')
+    assert.equal(captured!.headers.authorization, 'Bearer sk-test-secret-key')
+    const requestBody = JSON.parse(captured!.body) as { messages: { role: string; content: string }[] }
+    const userPayload = JSON.parse(requestBody.messages[1]!.content) as {
+      fileTree: string[]
+      files: { path: string; content: string }[]
+    }
+    assert.ok(userPayload.files.some((file) => file.path === 'package.json' && file.content.includes('"dev":"vite"')))
+    assert.ok(userPayload.fileTree.includes('package.json'))
+    assert.ok(captured!.body.includes('package.json'))
+    assert.equal(captured!.body.includes('TOP-SECRET-VALUE'), false)
+    assert.equal(captured!.body.includes('sk-test-secret-key'), false)
+    assert.ok(result.context?.files.some((file: { path: string }) => file.path === 'package.json'))
+    assert.equal(result.suggestions.length, 3)
+    const dev = result.suggestions.find((suggestion: { input: ConfigInput }) => suggestion.input.name === 'Dev server')
+    assert.equal(dev?.valid, true)
+    assert.equal(dev?.input.cwd, workspace)
+    assert.equal(
+      result.suggestions.find((suggestion: { input: ConfigInput }) => suggestion.input.name === 'Missing command')?.valid,
+      false
+    )
+    assert.equal(
+      result.suggestions.find((suggestion: { input: ConfigInput }) => suggestion.input.name === 'Existing')?.valid,
+      false
+    )
+    const save = await worker.request('config.save', dev!.input)
+    assert.equal(save.ok, true)
+
+    const setKey = await worker.request('ai.setKey', { value: 'stored-key-999' })
+    assert.equal(setKey.ok, true)
+    assert.equal((await worker.request('ai.status')).keySource, 'secret')
+    const clearKey = await worker.request('ai.clearKey', {})
+    assert.equal(clearKey.ok, true)
+    assert.equal((await worker.request('ai.status')).keySource, 'env')
+
+    globalThis.fetch = (async () => new Response('nope', { status: 503 })) as unknown as typeof fetch
+    const failed = await worker.request('ai.suggest', { workspacePath: workspace })
+    assert.equal(failed.ok, false)
+    assert.ok(failed.error.includes('503'))
+  } finally {
+    globalThis.fetch = previousFetch
+    if (previousKey === undefined) delete process.env.PL_AI_KEY
+    else process.env.PL_AI_KEY = previousKey
+    await worker.deactivate()
+    fs.rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('AI suggest reports a missing key and an invalid endpoint clearly', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-ai2-'))
+  const host = mockHost({
+    settings: {
+      confirmStop: false,
+      aiBaseUrl: 'https://api.example.test/v1',
+      aiModel: 'test-model',
+      aiApiKeyEnv: 'PL_UNSET_AI_KEY'
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  try {
+    const missingKey = await worker.request('ai.suggest', { workspacePath: workspace })
+    assert.equal(missingKey.ok, false)
+    assert.ok(missingKey.error.includes('Chiave API mancante'))
+    assert.ok(missingKey.error.includes('PL_UNSET_AI_KEY'))
+  } finally {
+    await worker.deactivate()
+    fs.rmSync(workspace, { recursive: true, force: true })
+  }
+  const badHost = mockHost({
+    settings: {
+      confirmStop: false,
+      aiBaseUrl: 'ftp://example.test/v1',
+      aiModel: 'test-model',
+      aiApiKeyEnv: 'PL_UNSET_AI_KEY'
+    }
+  })
+  const worker2 = await mountWorker(main, { host: badHost })
+  const workspace2 = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-ai3-'))
+  try {
+    const invalid = await worker2.request('ai.suggest', { workspacePath: workspace2 })
+    assert.equal(invalid.ok, false)
+    assert.ok(invalid.error.includes('Endpoint AI non valido'))
+  } finally {
+    await worker2.deactivate()
+    fs.rmSync(workspace2, { recursive: true, force: true })
   }
 })

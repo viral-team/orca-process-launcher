@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { EffectiveSettings, FieldError, RunState, StartResult } from './protocol.ts'
 import type { StoredConfig } from './model.ts'
-import { buildShellLine, describeLaunch, errorMessage, makeRedactor, sanitizeBaseEnv } from './model.ts'
+import { buildShellLine, describeLaunch, errorMessage, makeRedactor, sanitizeBaseEnv, substituteEnvVars } from './model.ts'
 import type { ConsoleManager } from './console-manager.ts'
 import type { HistoryEntry, RuntimeEntry } from './persistence.ts'
 import { LineSplitter } from './output.ts'
@@ -285,19 +285,36 @@ export class ProcessManager {
         splitterErr: null
       }
 
-      const cwd = config.cwd || os.homedir()
-      const env: Record<string, string> = { ...sanitizeBaseEnv(process.env), ...resolved.env }
+      // `${env:NAME}` placeholders (from imported VS Code configs) resolve against the worker env
+      // plus this configuration's own env, so no environment value is stored in the config.
+      const baseEnv = sanitizeBaseEnv(process.env)
+      const missingEnv = new Set<string>()
+      const configEnv: Record<string, string> = {}
+      for (const [key, value] of Object.entries(resolved.env)) {
+        configEnv[key] = substituteEnvVars(value, baseEnv, missingEnv)
+      }
+      const env: Record<string, string> = { ...baseEnv, ...configEnv }
+      const cwdText = substituteEnvVars(config.cwd, env, missingEnv)
+      const command = substituteEnvVars(config.command, env, missingEnv)
+      const configArgs = config.args.map((arg) => substituteEnvVars(arg, env, missingEnv))
+      const cwd = cwdText || os.homedir()
+      if (missingEnv.size > 0) {
+        this.deps.consoles.system(
+          consoleId,
+          `Variabili d'ambiente non definite in ${[...missingEnv].join(', ')}: sostituite con stringa vuota`
+        )
+      }
       let file: string
       let args: string[]
       if (config.mode === 'shell') {
         const shellPath =
           this.platform === 'win32' ? process.env.ComSpec || 'cmd.exe' : process.env.SHELL || '/bin/sh'
-        const line = buildShellLine(config.command, config.args, this.platform)
+        const line = buildShellLine(command, configArgs, this.platform)
         file = shellPath
         args = this.platform === 'win32' ? ['/d', '/s', '/c', line] : ['-c', line]
       } else {
-        file = config.command
-        args = [...config.args]
+        file = command
+        args = configArgs
       }
 
       let child: ChildProcess

@@ -25,6 +25,20 @@ launch configurations.
 - **Security**: processes run with the current user's privileges; configuration validation
   (paths, env names, commands); secret env values live only in Orca's encrypted secrets store,
   never reach the panel or configuration storage, and are masked in console output.
+- **VS Code import**: reads `.vscode/launch.json` and `.vscode/tasks.json` (JSONC) from a local
+  Orca workspace. Maps `node`/`pwa-node`/`node-terminal`, `npm`, `python`, `go`, `coreclr`/`dotnet`,
+  `cppdbg`/`lldb`, `bash`/`sh` launch configurations and `process`/`shell`/`npm` tasks (with
+  platform overrides); `attach` requests, browser debuggers and unsupported variables are reported,
+  not imported. `${workspaceFolder}` is resolved at import; `${env:NAME}` stays in the
+  configuration and is resolved at spawn time. Re-import shows new / present / changed / conflict
+  entries; imported configurations remember their source and are never executed on import.
+- **AI suggestions** (optional, off until configured): an OpenAI-compatible Chat Completions
+  endpoint (Ollama, LM Studio, OpenRouter, OpenAI, ...) proposes launch configurations from a
+  bounded workspace context (file listing + `package.json`, `pyproject.toml`, `Cargo.toml`,
+  `go.mod`, `docker-compose.yml`, `Makefile`, README head, `.vscode` files and existing config
+  names). The API key lives in the encrypted secrets store or in the configured environment
+  variable; environment values and secrets are never sent. Suggestions are validated with the
+  same rules as the editor and added only when selected; nothing runs automatically.
 
 ## How it maps to Orca
 
@@ -34,8 +48,11 @@ launch configurations.
 - Panel `ui: "html"` (`panel/index.html`): isolated frame using Orca's `--orca-*` theme variables
   and the plugin bridge (`orca.plugin.request` / `orca.plugin.on`). The panel never spawns or
   kills anything itself.
-- Workers: configuration manager, process manager, output stream handler, console manager and
-  persistence layer are separate modules under `src/`.
+- Workers: configuration manager, process manager, output stream handler, console manager,
+  persistence layer, VS Code importer (`vscode.ts`), project context collector (`context.ts`) and
+  AI client (`ai.ts`) are separate modules under `src/`.
+- Settings (Settings › Plugins): console buffer limits, stop grace, confirmations, notifications,
+  persisted console tail, and AI provider (`aiBaseUrl`, `aiModel`, `aiApiKeyEnv`).
 
 ## Development
 
@@ -46,4 +63,4 @@ orca plugin validate .
 orca plugin dev watch . --check --shot ./.orca/shots
 ```
 
-Requires Orca `>=1.4.291`.
+Requires Orca `>=1.4.291` and the `workspace:read` capability (for the local workspace picker).

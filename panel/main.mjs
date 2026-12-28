@@ -18,7 +18,12 @@ const ICONS = {
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>',
   lock: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5a3.2 3.2 0 0 0-3.2 3.2V7H4a1 1 0 0 0-1 1v5.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-.8V4.7A3.2 3.2 0 0 0 8 1.5zm-1.6 5.5V4.7a1.6 1.6 0 0 1 3.2 0V7H6.4z"/></svg>',
   close:
-    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>'
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  download:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8"/><path d="M4.8 7l3.2 3 3.2-3"/><path d="M2.6 13.2h10.8"/></svg>',
+  sparkles:
+    '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.4 1.6l1.45 3.75L12.6 6.8 8.85 8.25 7.4 12 5.95 8.25 2.2 6.8l3.75-1.45L7.4 1.6z"/><path d="M12.4 10.1l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z" opacity=".7"/></svg>',
+  back: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>'
 }
 
 const DEFAULT_SETTINGS = {
@@ -29,7 +34,10 @@ const DEFAULT_SETTINGS = {
   autoScroll: true,
   notifyOnFailure: true,
   persistTailLines: 200,
-  persistTailKiB: 32
+  persistTailKiB: 32,
+  aiBaseUrl: 'https://api.openai.com/v1',
+  aiModel: 'gpt-4o-mini',
+  aiApiKeyEnv: 'OPENAI_API_KEY'
 }
 
 const frame = window.orca
@@ -40,8 +48,11 @@ const els = {
   main: $('main'),
   launcherView: $('launcher-view'),
   editorView: $('editor-view'),
+  toolView: $('tool-view'),
   configSelect: $('config-select'),
   btnNew: $('btn-new'),
+  btnImport: $('btn-import'),
+  btnAi: $('btn-ai'),
   btnStart: $('btn-start'),
   btnStop: $('btn-stop'),
   btnRestart: $('btn-restart'),
@@ -79,6 +90,8 @@ const state = {
   selectedConsoleId: null,
   editing: null,
   editorBuiltFor: null,
+  tool: null,
+  toolBuiltFor: null,
   consoleData: new Map(),
   ui: { splitHeight: 240, collapsed: false, autoscroll: true },
   autoscrollPrefSet: false,
@@ -539,6 +552,10 @@ function renderLauncher() {
 
   els.btnNew.innerHTML = ICONS.add
   els.btnNew.disabled = state.busy || state.configs.length >= 200
+  els.btnImport.innerHTML = ICONS.download
+  els.btnImport.disabled = state.busy
+  els.btnAi.innerHTML = ICONS.sparkles
+  els.btnAi.disabled = state.busy
   els.btnEdit.innerHTML = ICONS.edit
   els.btnEdit.disabled = state.busy || !config || Boolean(state.editing)
 
@@ -933,6 +950,8 @@ function draftFromConfig(config) {
 }
 
 function openEditorForNew() {
+  state.tool = null
+  state.toolBuiltFor = null
   state.editing = { mode: 'new', id: null, draft: newDraft() }
   state.editorBuiltFor = null
   clearMessage()
@@ -943,6 +962,8 @@ function openEditorForNew() {
 function openEditorForSelected() {
   const config = selectedConfig()
   if (!config) return
+  state.tool = null
+  state.toolBuiltFor = null
   state.editing = { mode: 'edit', id: config.id, draft: draftFromConfig(config) }
   state.editorBuiltFor = null
   clearMessage()
@@ -960,14 +981,27 @@ function closeEditor() {
 function renderEditorOrLauncher() {
   if (state.editing) {
     els.launcherView.hidden = true
+    els.toolView.hidden = true
+    els.toolView.textContent = ''
     els.editorView.hidden = false
     if (state.editorBuiltFor !== state.editing) {
       buildEditor()
       state.editorBuiltFor = state.editing
     }
+  } else if (state.tool) {
+    els.launcherView.hidden = true
+    els.editorView.hidden = true
+    els.editorView.textContent = ''
+    els.toolView.hidden = false
+    if (state.toolBuiltFor !== state.tool) {
+      renderToolView()
+      state.toolBuiltFor = state.tool
+    }
   } else {
     els.editorView.hidden = true
     els.editorView.textContent = ''
+    els.toolView.hidden = true
+    els.toolView.textContent = ''
     els.launcherView.hidden = false
   }
 }
@@ -1406,6 +1440,747 @@ function buildEditor() {
   container._showErrors = showErrors
 }
 
+// ---------- tool views: VS Code import & AI suggestions ----------
+
+const IMPORT_STATUS_LABELS = {
+  new: 'Nuova',
+  exists: 'Già presente',
+  changed: 'Modificata',
+  conflict: 'Conflitto',
+  unsupported: 'Non supportata'
+}
+
+function formatBytes(count) {
+  if (typeof count !== 'number' || !Number.isFinite(count)) return ''
+  if (count < 1024) return `${count} B`
+  return `${(count / 1024).toFixed(1)} KiB`
+}
+
+function closeTool() {
+  state.tool = null
+  state.toolBuiltFor = null
+  renderEditorOrLauncher()
+}
+
+function renderToolRefresh(tool) {
+  if (state.tool !== tool) return
+  renderToolView()
+  state.toolBuiltFor = tool
+}
+
+function renderToolView() {
+  const container = els.toolView
+  container.textContent = ''
+  if (!state.tool) return
+  if (state.tool.kind === 'import') renderImportView(container, state.tool)
+  else renderAiView(container, state.tool)
+}
+
+function toolHeader(container, title) {
+  const back = h('button', {
+    class: 'pl-icon-btn',
+    type: 'button',
+    title: 'Torna al launcher',
+    'aria-label': 'Torna al launcher',
+    onclick: () => closeTool()
+  })
+  back.innerHTML = ICONS.back
+  container.append(h('div', { class: 'pl-tool-head' }, back, h('span', { class: 'pl-editor-title', text: title })))
+}
+
+function toolNotice(container, tool) {
+  if (tool.error) {
+    container.append(h('div', { class: 'pl-msg', role: 'alert', text: tool.error }))
+  }
+  if (tool.info) {
+    container.append(h('div', { class: 'pl-ok', role: 'status', text: tool.info }))
+  }
+}
+
+async function fillWorkspaces(tool) {
+  try {
+    const res = await request('workspaces.list')
+    if (state.tool !== tool) return
+    if (res && res.ok) {
+      tool.workspaces = Array.isArray(res.workspaces) ? res.workspaces : []
+      tool.workspacesError = ''
+    } else {
+      tool.workspaces = []
+      tool.workspacesError = res?.error ?? 'Impossibile leggere i workspace'
+    }
+  } catch (error) {
+    if (state.tool !== tool) return
+    tool.workspaces = []
+    tool.workspacesError = describeError(error)
+  }
+  if (!tool.workspacePath) {
+    const focused = tool.workspaces.find((w) => w.focused) ?? tool.workspaces[0]
+    if (focused) tool.workspacePath = focused.path
+  }
+}
+
+function workspaceControls(tool, { actionLabel, onAction, busy }) {
+  const pathInput = h('input', {
+    class: 'pl-input',
+    type: 'text',
+    placeholder: '/percorso/del/workspace',
+    value: tool.workspacePath ?? '',
+    spellcheck: 'false',
+    oninput: (event) => {
+      tool.workspacePath = event.target.value
+    }
+  })
+  const select = h('select', { class: 'pl-select', title: 'Workspace locali di Orca' })
+  if (tool.workspaces.length === 0) {
+    select.append(h('option', { value: '', text: tool.workspacesError ? 'Workspace non disponibili' : 'Nessun workspace locale' }))
+    select.disabled = true
+  } else {
+    select.append(h('option', { value: '', text: 'Scegli un workspace…' }))
+    for (const ws of tool.workspaces) {
+      select.append(h('option', { value: ws.path, text: `${ws.focused ? '★ ' : ''}${ws.name}` }))
+    }
+    const current = tool.workspaces.find((w) => w.path === tool.workspacePath)
+    select.value = current ? current.path : ''
+  }
+  select.addEventListener('change', () => {
+    if (!select.value) return
+    tool.workspacePath = select.value
+    pathInput.value = select.value
+  })
+  const actionBtn = h('button', {
+    class: 'pl-btn',
+    type: 'button',
+    text: actionLabel,
+    disabled: Boolean(busy),
+    onclick: () => onAction()
+  })
+  const node = h(
+    'div',
+    { class: 'pl-field' },
+    h('div', { class: 'pl-field-label', text: 'Workspace' }),
+    select,
+    h('div', { class: 'pl-ws-row' }, pathInput, actionBtn)
+  )
+  if (tool.workspacesError) {
+    node.append(
+      h('div', {
+        class: 'pl-hint pl-hint-inline',
+        text: `Elenco workspace non disponibile (${tool.workspacesError}); indica il percorso manualmente.`
+      })
+    )
+  }
+  return node
+}
+
+// ---- VS Code import ----
+
+function openImportTool() {
+  const tool = {
+    kind: 'import',
+    loading: false,
+    busy: false,
+    workspacePath: '',
+    workspaces: [],
+    workspacesError: '',
+    scanned: false,
+    entries: [],
+    notes: [],
+    selected: new Set(),
+    error: '',
+    info: ''
+  }
+  state.editing = null
+  state.editorBuiltFor = null
+  state.tool = tool
+  state.toolBuiltFor = null
+  clearMessage()
+  renderLauncher()
+  renderEditorOrLauncher()
+  void (async () => {
+    await fillWorkspaces(tool)
+    if (state.tool !== tool) return
+    renderToolRefresh(tool)
+    if (tool.workspacePath) void scanImport(tool)
+  })()
+}
+
+async function scanImport(tool) {
+  if (state.tool !== tool || tool.busy || tool.loading) return
+  const target = (tool.workspacePath ?? '').trim()
+  if (!target) {
+    tool.error = 'Seleziona un workspace o indica un percorso'
+    tool.info = ''
+    renderToolRefresh(tool)
+    return
+  }
+  tool.loading = true
+  tool.error = ''
+  renderToolRefresh(tool)
+  try {
+    const res = await request('vscode.scan', { workspacePath: target })
+    if (state.tool !== tool) return
+    if (!res || !res.ok) {
+      tool.error = res?.error ?? 'Analisi fallita'
+      tool.scanned = false
+      tool.entries = []
+      tool.notes = []
+      tool.selected = new Set()
+      tool.info = ''
+    } else {
+      tool.scanned = true
+      tool.entries = Array.isArray(res.entries) ? res.entries : []
+      tool.notes = Array.isArray(res.notes) ? res.notes : []
+      tool.selected = new Set(tool.entries.filter((entry) => entry.status === 'new').map((entry) => entry.key))
+    }
+  } catch (error) {
+    if (state.tool !== tool) return
+    tool.error = `Analisi fallita: ${describeError(error)}`
+  } finally {
+    tool.loading = false
+    renderToolRefresh(tool)
+  }
+}
+
+async function runImport(tool) {
+  if (state.tool !== tool || tool.busy) return
+  const keys = [...tool.selected]
+  if (keys.length === 0) return
+  const updateExisting = tool.entries.some((entry) => entry.status === 'changed' && tool.selected.has(entry.key))
+  tool.busy = true
+  tool.error = ''
+  tool.info = ''
+  renderToolRefresh(tool)
+  try {
+    const res = await request('vscode.import', {
+      workspacePath: (tool.workspacePath ?? '').trim(),
+      keys,
+      updateExisting
+    })
+    if (state.tool !== tool) return
+    if (!res || !res.ok) {
+      tool.error = res?.error ?? 'Import fallito'
+    } else {
+      const info = `Importate: ${res.imported} · aggiornate: ${res.updated} · saltate: ${res.skipped}`
+      const errors = Array.isArray(res.errors)
+        ? res.errors.map((e) => `${e.field && e.field !== '_' ? `${e.field}: ` : ''}${e.message}`)
+        : []
+      tool.busy = false
+      renderToolRefresh(tool)
+      if (res.imported + res.updated > 0) {
+        showToast('Importazione completata')
+        await refreshSnapshot()
+      }
+      if (state.tool !== tool) return
+      tool.info = info
+      tool.error = errors.join('\n')
+      await scanImport(tool)
+      if (state.tool !== tool) return
+      tool.info = info
+      tool.error = errors.join('\n')
+    }
+  } catch (error) {
+    if (state.tool !== tool) return
+    tool.error = `Import fallito: ${describeError(error)}`
+  } finally {
+    tool.busy = false
+    if (state.tool === tool) renderToolRefresh(tool)
+  }
+}
+
+function renderImportView(container, tool) {
+  toolHeader(container, 'Importa da VS Code')
+  container.append(
+    h('div', {
+      class: 'pl-hint pl-tool-intro',
+      text: 'Legge .vscode/launch.json e .vscode/tasks.json del workspace locale. Le configurazioni importate non vengono eseguite automaticamente: restano modificabili e si avviano solo su richiesta.'
+    })
+  )
+  container.append(
+    workspaceControls(tool, {
+      actionLabel: tool.loading ? 'Analisi…' : 'Analizza',
+      busy: tool.loading || tool.busy,
+      onAction: () => {
+        void scanImport(tool)
+      }
+    })
+  )
+  toolNotice(container, tool)
+  if (tool.loading && !tool.scanned) {
+    container.append(h('div', { class: 'pl-hint', text: 'Analisi di .vscode in corso…' }))
+    return
+  }
+  if (!tool.scanned) return
+  for (const note of tool.notes) {
+    container.append(h('div', { class: 'pl-import-note', text: note }))
+  }
+  if (tool.entries.length === 0) {
+    container.append(h('div', { class: 'pl-hint', text: 'Nessuna configurazione da importare.' }))
+    return
+  }
+  const counts = { new: 0, exists: 0, changed: 0, conflict: 0, unsupported: 0 }
+  for (const entry of tool.entries) counts[entry.status] = (counts[entry.status] ?? 0) + 1
+  const summary = [
+    `${counts.new} nuove`,
+    `${counts.changed} modificate`,
+    `${counts.exists} già presenti`,
+    counts.conflict > 0 ? `${counts.conflict} in conflitto` : '',
+    counts.unsupported > 0 ? `${counts.unsupported} non supportate` : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const selectNew = h('button', {
+    class: 'pl-link-btn',
+    type: 'button',
+    text: 'Seleziona nuove',
+    disabled: tool.busy,
+    onclick: () => {
+      tool.selected = new Set(tool.entries.filter((e) => e.status === 'new').map((e) => e.key))
+      renderToolRefresh(tool)
+    }
+  })
+  const clearSel = h('button', {
+    class: 'pl-link-btn',
+    type: 'button',
+    text: 'Deseleziona tutte',
+    disabled: tool.busy,
+    onclick: () => {
+      tool.selected = new Set()
+      renderToolRefresh(tool)
+    }
+  })
+  container.append(h('div', { class: 'pl-import-summary' }, h('span', { text: summary }), h('span', { class: 'pl-spacer' }), selectNew, clearSel))
+  const list = h('div', { class: 'pl-import-list' })
+  for (const entry of tool.entries) {
+    const selectable = (entry.status === 'new' || entry.status === 'changed') && !tool.busy
+    const checkbox = h('input', {
+      type: 'checkbox',
+      checked: tool.selected.has(entry.key),
+      disabled: !selectable,
+      'aria-label': `Seleziona ${entry.name}`,
+      onchange: (event) => {
+        if (event.target.checked) tool.selected.add(entry.key)
+        else tool.selected.delete(entry.key)
+        renderToolRefresh(tool)
+      }
+    })
+    const head = h(
+      'div',
+      { class: 'pl-import-item-head' },
+      checkbox,
+      h('span', { class: 'pl-import-name', text: entry.name }),
+      h('span', { class: `pl-badge pl-badge-${entry.status}`, text: IMPORT_STATUS_LABELS[entry.status] ?? entry.status }),
+      h('span', { class: 'pl-import-file', text: `.vscode/${entry.file}` })
+    )
+    const item = h('div', { class: `pl-import-item is-${entry.status}` }, head)
+    if (entry.commandPreview) item.append(h('div', { class: 'pl-import-cmd', text: entry.commandPreview }))
+    if (entry.reason) item.append(h('div', { class: 'pl-import-err', text: entry.reason }))
+    for (const warning of entry.warnings ?? []) item.append(h('div', { class: 'pl-import-warn', text: `⚠ ${warning}` }))
+    list.append(item)
+  }
+  container.append(list)
+  const importBtn = h('button', {
+    class: 'pl-btn pl-btn-primary',
+    type: 'button',
+    text: tool.busy ? 'Importazione…' : `Importa selezionati (${tool.selected.size})`,
+    disabled: tool.busy || tool.selected.size === 0,
+    onclick: () => {
+      void runImport(tool)
+    }
+  })
+  container.append(h('div', { class: 'pl-tool-actions' }, importBtn))
+}
+
+// ---- AI suggestions ----
+
+function openAiTool() {
+  const tool = {
+    kind: 'ai',
+    workspacePath: '',
+    workspaces: [],
+    workspacesError: '',
+    status: null,
+    statusError: '',
+    context: null,
+    contextLoading: false,
+    generating: false,
+    busy: false,
+    keyBusy: false,
+    keyInput: '',
+    suggestions: [],
+    selected: new Set(),
+    error: '',
+    info: ''
+  }
+  state.editing = null
+  state.editorBuiltFor = null
+  state.tool = tool
+  state.toolBuiltFor = null
+  clearMessage()
+  renderLauncher()
+  renderEditorOrLauncher()
+  void (async () => {
+    await fillWorkspaces(tool)
+    if (state.tool !== tool) return
+    renderToolRefresh(tool)
+    await refreshAiStatus(tool)
+    if (state.tool !== tool) return
+    if (tool.workspacePath) void loadAiContext(tool, false)
+  })()
+}
+
+async function refreshAiStatus(tool) {
+  try {
+    const res = await request('ai.status')
+    if (state.tool !== tool) return
+    tool.status = res
+    tool.statusError = ''
+  } catch (error) {
+    if (state.tool !== tool) return
+    tool.statusError = describeError(error)
+  }
+  renderToolRefresh(tool)
+}
+
+async function loadAiContext(tool, announce) {
+  if (state.tool !== tool || tool.contextLoading || tool.generating || tool.busy) return
+  const target = (tool.workspacePath ?? '').trim()
+  if (!target) {
+    tool.error = 'Seleziona un workspace o indica un percorso'
+    tool.info = ''
+    renderToolRefresh(tool)
+    return
+  }
+  tool.contextLoading = true
+  if (announce) {
+    tool.error = ''
+    tool.info = ''
+    tool.suggestions = []
+    tool.selected = new Set()
+  }
+  renderToolRefresh(tool)
+  try {
+    const res = await request('ai.context', { workspacePath: target })
+    if (state.tool !== tool) return
+    if (!res || !res.ok) {
+      tool.context = null
+      tool.error = res?.error ?? 'Analisi contesto fallita'
+    } else {
+      tool.context = res.context ?? null
+      tool.error = ''
+    }
+  } catch (error) {
+    if (state.tool !== tool) return
+    tool.error = `Analisi contesto fallita: ${describeError(error)}`
+  } finally {
+    tool.contextLoading = false
+    if (state.tool === tool) renderToolRefresh(tool)
+  }
+}
+
+async function generateAiSuggestions(tool) {
+  if (state.tool !== tool || tool.generating || tool.busy || tool.contextLoading) return
+  const target = (tool.workspacePath ?? '').trim()
+  if (!target) {
+    tool.error = 'Seleziona un workspace o indica un percorso'
+    tool.info = ''
+    renderToolRefresh(tool)
+    return
+  }
+  tool.generating = true
+  tool.error = ''
+  tool.info = ''
+  tool.suggestions = []
+  tool.selected = new Set()
+  renderToolRefresh(tool)
+  try {
+    const res = await request('ai.suggest', { workspacePath: target })
+    if (state.tool !== tool) return
+    if (res && res.context) tool.context = res.context
+    if (!res || !res.ok) {
+      tool.error = res?.error ?? 'Generazione fallita'
+    } else {
+      tool.suggestions = Array.isArray(res.suggestions) ? res.suggestions : []
+      tool.selected = new Set(tool.suggestions.filter((s) => s.valid).map((s) => s.key))
+      tool.info =
+        tool.suggestions.length === 0
+          ? 'Nessun suggerimento proposto dal modello'
+          : `Suggerimenti proposti: ${tool.suggestions.length}${res.model ? ` (${res.model})` : ''}`
+    }
+  } catch (error) {
+    if (state.tool !== tool) return
+    tool.error = `Generazione fallita: ${describeError(error)}`
+  } finally {
+    tool.generating = false
+    if (state.tool === tool) renderToolRefresh(tool)
+  }
+}
+
+async function saveAiKey(tool) {
+  if (tool.keyBusy) return
+  const value = (tool.keyInput ?? '').trim()
+  if (value.length === 0) {
+    tool.error = 'Inserisci la chiave API'
+    renderToolRefresh(tool)
+    return
+  }
+  tool.keyBusy = true
+  tool.error = ''
+  tool.info = ''
+  renderToolRefresh(tool)
+  try {
+    const res = await request('ai.setKey', { value })
+    if (state.tool !== tool) return
+    if (!res || !res.ok) tool.error = res?.error ?? 'Salvataggio chiave fallito'
+    else {
+      tool.keyInput = ''
+      tool.info = 'Chiave API salvata cifrata'
+    }
+  } catch (error) {
+    if (state.tool !== tool) return
+    tool.error = `Salvataggio chiave fallito: ${describeError(error)}`
+  } finally {
+    tool.keyBusy = false
+    await refreshAiStatus(tool)
+  }
+}
+
+async function clearAiKey(tool) {
+  if (tool.keyBusy) return
+  tool.keyBusy = true
+  tool.error = ''
+  tool.info = ''
+  renderToolRefresh(tool)
+  try {
+    const res = await request('ai.clearKey')
+    if (state.tool !== tool) return
+    if (!res || !res.ok) tool.error = res?.error ?? 'Rimozione chiave fallita'
+    else {
+      tool.keyInput = ''
+      tool.info = 'Chiave API rimossa'
+    }
+  } catch (error) {
+    if (state.tool !== tool) return
+    tool.error = `Rimozione chiave fallita: ${describeError(error)}`
+  } finally {
+    tool.keyBusy = false
+    await refreshAiStatus(tool)
+  }
+}
+
+async function addAiSelected(tool) {
+  if (state.tool !== tool || tool.busy) return
+  const chosen = tool.suggestions.filter((s) => s.valid && tool.selected.has(s.key))
+  if (chosen.length === 0) return
+  tool.busy = true
+  tool.error = ''
+  tool.info = ''
+  renderToolRefresh(tool)
+  let added = 0
+  const addedKeys = new Set()
+  const errors = []
+  for (const suggestion of chosen) {
+    try {
+      const res = await request('config.save', suggestion.input)
+      if (res && res.ok) {
+        added += 1
+        addedKeys.add(suggestion.key)
+      } else {
+        const detail = (res?.errors ?? [{ message: 'Salvataggio fallito' }]).map((e) => e.message).join('; ')
+        errors.push(`${suggestion.input.name || 'configurazione'}: ${detail}`)
+      }
+    } catch (error) {
+      errors.push(`${suggestion.input.name || 'configurazione'}: ${describeError(error)}`)
+    }
+  }
+  if (state.tool !== tool) return
+  tool.suggestions = tool.suggestions.filter((s) => !addedKeys.has(s.key))
+  tool.selected = new Set([...tool.selected].filter((key) => !addedKeys.has(key)))
+  tool.info = `Configurazioni aggiunte: ${added}`
+  tool.error = errors.join('\n')
+  tool.busy = false
+  if (added > 0) {
+    showToast('Configurazioni aggiunte')
+    await refreshSnapshot()
+  }
+  if (state.tool === tool) renderToolRefresh(tool)
+}
+
+function renderAiView(container, tool) {
+  toolHeader(container, 'Suggerisci con AI')
+
+  // provider status + key
+  const status = tool.status
+  if (!status) {
+    container.append(
+      h('div', { class: 'pl-hint', text: tool.statusError ? `Stato AI non disponibile: ${tool.statusError}` : 'Caricamento configurazione AI…' })
+    )
+  } else {
+    const keyLabel =
+      status.keySource === 'secret'
+        ? 'salvata cifrata'
+        : status.keySource === 'env'
+          ? `da variabile ${status.apiKeyEnv}`
+          : status.needsKey
+            ? 'assente'
+            : 'non necessaria (endpoint locale)'
+    const summary = h('div', { class: 'pl-ai-summary' })
+    summary.append(
+      h('div', { text: `Endpoint: ${status.baseUrl}` }),
+      h('div', { text: `Modello: ${status.model}` }),
+      h('div', { text: `Chiave API: ${keyLabel}` })
+    )
+    container.append(h('div', { class: 'pl-tool-section' }, summary))
+    container.append(
+      h('div', {
+        class: 'pl-hint pl-hint-inline',
+        text: 'Endpoint, modello e nome della variabile si modificano in Impostazioni › Plugin › ORCA Process Launcher.'
+      })
+    )
+    const keyInput = h('input', {
+      class: 'pl-input',
+      type: 'password',
+      placeholder: status.needsKey ? 'Chiave API (salvata cifrata)' : 'Chiave API (facoltativa per endpoint locale)',
+      value: tool.keyInput ?? '',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      disabled: tool.keyBusy,
+      oninput: (event) => {
+        tool.keyInput = event.target.value
+      }
+    })
+    const saveBtn = h('button', {
+      class: 'pl-btn',
+      type: 'button',
+      text: 'Salva chiave',
+      disabled: tool.keyBusy,
+      onclick: () => {
+        void saveAiKey(tool)
+      }
+    })
+    const keyRow = h('div', { class: 'pl-ws-row' }, keyInput, saveBtn)
+    if (status.keySource === 'secret') {
+      keyRow.append(
+        h('button', {
+          class: 'pl-btn',
+          type: 'button',
+          text: 'Rimuovi',
+          disabled: tool.keyBusy,
+          onclick: () => {
+            void clearAiKey(tool)
+          }
+        })
+      )
+    }
+    container.append(h('div', { class: 'pl-field' }, h('div', { class: 'pl-field-label', text: 'Chiave API' }), keyRow))
+    if (status.needsKey && status.keySource === 'none') {
+      container.append(
+        h('div', {
+          class: 'pl-import-warn',
+          text: `Chiave API assente: salvala qui sopra oppure imposta la variabile d'ambiente ${status.apiKeyEnv} per il processo Orca.`
+        })
+      )
+    }
+  }
+
+  container.append(
+    workspaceControls(tool, {
+      actionLabel: tool.contextLoading ? 'Analisi…' : 'Analizza contesto',
+      busy: tool.contextLoading || tool.generating || tool.busy,
+      onAction: () => {
+        void loadAiContext(tool, true)
+      }
+    })
+  )
+
+  if (tool.context) {
+    const ctx = tool.context
+    const files = Array.isArray(ctx.files) ? ctx.files : []
+    const ctxBox = h('div', { class: 'pl-context-box' })
+    ctxBox.append(
+      h('div', {
+        class: 'pl-context-line',
+        text: `Contesto: ${files.length} file (${formatBytes(ctx.totalChars)}), ${ctx.existingConfigs} configurazioni esistenti${ctx.truncated ? ' · elenco file troncato' : ''}`
+      })
+    )
+    if (files.length > 0) {
+      const fileList = h('div', { class: 'pl-context-files' })
+      for (const file of files) {
+        fileList.append(h('span', { class: 'pl-file-chip', text: `${file.path} (${formatBytes(file.bytes)})` }))
+      }
+      ctxBox.append(fileList)
+    }
+    ctxBox.append(
+      h('div', {
+        class: 'pl-hint pl-hint-inline',
+        text: "Vengono inviati al provider solo questi file, l'elenco dei file del workspace e i nomi delle configurazioni esistenti. Variabili d'ambiente e secret non vengono mai inviati."
+      })
+    )
+    container.append(ctxBox)
+  }
+
+  const generateBtn = h('button', {
+    class: 'pl-btn pl-btn-primary',
+    type: 'button',
+    disabled: tool.generating || tool.contextLoading || tool.busy || tool.keyBusy || (tool.workspacePath ?? '').trim().length === 0,
+    onclick: () => {
+      void generateAiSuggestions(tool)
+    }
+  })
+  generateBtn.innerHTML = `${ICONS.sparkles}<span>${tool.generating ? 'Generazione in corso…' : 'Genera suggerimenti'}</span>`
+  container.append(h('div', { class: 'pl-tool-actions' }, generateBtn))
+
+  toolNotice(container, tool)
+
+  if (tool.suggestions.length > 0) {
+    const list = h('div', { class: 'pl-import-list' })
+    for (const suggestion of tool.suggestions) {
+      const input = suggestion.input || {}
+      const checkbox = h('input', {
+        type: 'checkbox',
+        checked: suggestion.valid && tool.selected.has(suggestion.key),
+        disabled: !suggestion.valid || tool.busy,
+        'aria-label': `Seleziona ${input.name || 'suggerimento'}`,
+        onchange: (event) => {
+          if (event.target.checked) tool.selected.add(suggestion.key)
+          else tool.selected.delete(suggestion.key)
+          renderToolRefresh(tool)
+        }
+      })
+      const head = h(
+        'div',
+        { class: 'pl-import-item-head' },
+        checkbox,
+        h('span', { class: 'pl-import-name', text: input.name || '(senza nome)' }),
+        h('span', {
+          class: `pl-badge ${suggestion.valid ? 'pl-badge-new' : 'pl-badge-unsupported'}`,
+          text: suggestion.valid ? 'Valida' : 'Non valida'
+        }),
+        input.group ? h('span', { class: 'pl-import-file', text: input.group }) : null
+      )
+      const item = h('div', { class: `pl-import-item ${suggestion.valid ? 'is-new' : 'is-unsupported'}` }, head)
+      const cmd = [input.command, ...(Array.isArray(input.args) ? input.args : [])].join(' ')
+      if (cmd) item.append(h('div', { class: 'pl-import-cmd', text: input.mode === 'shell' ? `${cmd}   [shell]` : cmd }))
+      if (suggestion.reason) item.append(h('div', { class: 'pl-import-reason', text: suggestion.reason }))
+      for (const warning of suggestion.warnings ?? []) item.append(h('div', { class: 'pl-import-warn', text: `⚠ ${warning}` }))
+      for (const error of suggestion.errors ?? []) {
+        item.append(h('div', { class: 'pl-import-err', text: `${error.field && error.field !== '_' ? `${error.field}: ` : ''}${error.message}` }))
+      }
+      list.append(item)
+    }
+    container.append(list)
+    const addBtn = h('button', {
+      class: 'pl-btn pl-btn-primary',
+      type: 'button',
+      text: tool.busy ? 'Aggiunta…' : `Aggiungi selezionati (${tool.selected.size})`,
+      disabled: tool.busy || tool.selected.size === 0,
+      onclick: () => {
+        void addAiSelected(tool)
+      }
+    })
+    container.append(h('div', { class: 'pl-tool-actions' }, addBtn))
+  }
+}
+
 // ---------- layout & resize ----------
 
 function applySplitterHeight(height, persist = false) {
@@ -1470,6 +2245,12 @@ function wireEvents() {
   })
   els.btnNew.addEventListener('click', () => {
     if (!state.busy) openEditorForNew()
+  })
+  els.btnImport.addEventListener('click', () => {
+    if (!state.busy) openImportTool()
+  })
+  els.btnAi.addEventListener('click', () => {
+    if (!state.busy) openAiTool()
   })
   els.btnEdit.addEventListener('click', () => {
     if (!state.busy) openEditorForSelected()

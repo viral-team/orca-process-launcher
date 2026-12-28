@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { ConfigDTO, ConfigInput, ConfigSaveResult, EnvEntryDTO, GroupDTO, OpResult } from './protocol.ts'
 import type { NormalizedConfigInput, StoredConfig, StoredEnv } from './model.ts'
-import { MAX_CONFIGS, errorMessage, secretKey, validateConfigInput } from './model.ts'
+import { MAX_CONFIGS, errorMessage, normalizeSource, secretKey, validateConfigInput } from './model.ts'
 import type { PluginStorage } from './persistence.ts'
 import { loadStoredConfigs, saveStoredConfigs } from './persistence.ts'
 
@@ -88,7 +88,8 @@ export class ConfigurationManager {
       autoRestart: { ...config.autoRestart },
       enabled: config.enabled,
       createdAt: config.createdAt,
-      updatedAt: config.updatedAt
+      updatedAt: config.updatedAt,
+      ...(config.source ? { source: { ...config.source } } : {})
     }
   }
 
@@ -159,8 +160,10 @@ export class ConfigurationManager {
       secret: entry.secret,
       value: entry.secret ? '' : (entry.value ?? '')
     }))
+    const source = normalizeSource(record.source) ?? existing?.source
     const saved: StoredConfig = {
       id,
+      ...(source ? { source } : {}),
       name: norm.name,
       description: norm.description,
       group: norm.group,
@@ -251,8 +254,9 @@ export class ConfigurationManager {
         }
       }
     }
+    const { source: _origin, ...base } = source
     const copy: StoredConfig = {
-      ...source,
+      ...base,
       id: newId,
       name: uniqueCopyName(source.name, this.configs),
       env,

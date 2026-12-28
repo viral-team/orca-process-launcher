@@ -6,6 +6,7 @@ import {
   makeRedactor,
   parseSettings,
   sanitizeBaseEnv,
+  substituteEnvVars,
   validateConfigInput
 } from './model.ts'
 
@@ -113,4 +114,19 @@ test('redactor masks every secret and leaves text without secrets untouched', ()
   assert.equal(redact('x abc123 y longer-secret z'), 'x •••• y •••• z')
   assert.equal(redact('nothing here'), 'nothing here')
   assert.equal(makeRedactor([])('same'), 'same')
+})
+
+test('parseSettings trims AI strings and falls back on empty values', () => {
+  const parsed = parseSettings({ aiBaseUrl: '  http://127.0.0.1:11434/v1  ', aiModel: '  llama3.1  ', aiApiKeyEnv: '   ' })
+  assert.equal(parsed.aiBaseUrl, 'http://127.0.0.1:11434/v1')
+  assert.equal(parsed.aiModel, 'llama3.1')
+  assert.equal(parsed.aiApiKeyEnv, DEFAULT_SETTINGS.aiApiKeyEnv)
+})
+
+test('substituteEnvVars resolves ${env:NAME} and records missing names', () => {
+  const missing = new Set<string>()
+  const text = substituteEnvVars('${env:HOME}/bin:${env:MISSING_VAR}:${workspaceFolder}', { HOME: '/home/x' }, missing)
+  assert.equal(text, '/home/x/bin::${workspaceFolder}')
+  assert.deepEqual([...missing], ['MISSING_VAR'])
+  assert.equal(substituteEnvVars('no placeholders', {}, missing), 'no placeholders')
 })

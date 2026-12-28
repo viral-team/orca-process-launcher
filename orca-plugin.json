@@ -2,20 +2,36 @@
   "manifestVersion": 2,
   "id": "process-launcher",
   "name": "ORCA Process Launcher",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Launch, stop, restart and monitor local processes from a compact sidebar launcher with integrated console tabs.",
-  "author": { "name": "viral-team", "url": "https://github.com/viral-team" },
+  "author": {
+    "name": "viral-team",
+    "url": "https://github.com/viral-team"
+  },
   "repository": "https://github.com/viral-team/orca-process-launcher",
   "license": "MIT",
-  "engines": { "orca": ">=1.4.291" },
+  "engines": {
+    "orca": ">=1.4.291"
+  },
   "execution": "trusted-worker",
   "pluginApi": 1,
   "main": "src/worker.ts",
   "capabilities": [
-    { "kind": "storage:own" },
-    { "kind": "secrets:own" },
-    { "kind": "settings:own" },
-    { "kind": "notifications:show" }
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
   ],
   "contributes": {
     "panels": [
@@ -110,6 +126,33 @@
         "default": 32,
         "minimum": 4,
         "maximum": 256
+      },
+      {
+        "key": "aiBaseUrl",
+        "title": "AI: endpoint OpenAI-compatibile",
+        "description": "Base URL dell'API Chat Completions (es. https://api.openai.com/v1 oppure http://127.0.0.1:11434/v1 per Ollama/LM Studio).",
+        "type": "string",
+        "default": "https://api.openai.com/v1",
+        "maxLength": 500,
+        "placeholder": "https://api.openai.com/v1"
+      },
+      {
+        "key": "aiModel",
+        "title": "AI: modello",
+        "description": "Nome del modello da usare per i suggerimenti di configurazione.",
+        "type": "string",
+        "default": "gpt-4o-mini",
+        "maxLength": 120,
+        "placeholder": "gpt-4o-mini"
+      },
+      {
+        "key": "aiApiKeyEnv",
+        "title": "AI: variabile d'ambiente per la chiave API",
+        "description": "Nome della variabile d'ambiente letta dal worker se nel pannello non è salvata una chiave cifrata.",
+        "type": "string",
+        "default": "OPENAI_API_KEY",
+        "maxLength": 128,
+        "placeholder": "OPENAI_API_KEY"
       }
     ]
   }

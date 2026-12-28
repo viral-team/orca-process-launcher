@@ -3,7 +3,7 @@
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import type { StoredConsoleTail } from './console-manager.ts'
 import type { AutoRestartMode, ConsoleLine, LineKind, RunState } from './protocol.ts'
-import { ENV_NAME_RE, clampInt, errorMessage, isRunState } from './model.ts'
+import { ENV_NAME_RE, clampInt, errorMessage, isRunState, normalizeSource } from './model.ts'
 import type { StoredConfig, StoredEnv } from './model.ts'
 
 export const STORAGE_KEYS = {
@@ -84,8 +84,10 @@ function sanitizeStoredConfig(raw: unknown): StoredConfig | null {
     : {}
   const arMode: AutoRestartMode =
     ar.mode === 'always' || ar.mode === 'on-failure' || ar.mode === 'never' ? ar.mode : 'never'
+  const source = normalizeSource(rec.source)
   return {
     id,
+    ...(source ? { source } : {}),
     name,
     description: str(rec.description),
     group: str(rec.group),

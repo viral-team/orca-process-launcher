@@ -13,6 +13,12 @@ export interface AutoRestartConfig {
   maxRestarts: number
 }
 
+/** Where an imported configuration came from in a `.vscode` folder. */
+export interface ConfigSource {
+  file: 'launch.json' | 'tasks.json'
+  name: string
+}
+
 /** Configuration as shown in the panel. Secret values never cross the bridge: only `hasValue`. */
 export interface EnvEntryDTO {
   name: string
@@ -36,6 +42,7 @@ export interface ConfigDTO {
   enabled: boolean
   createdAt: number
   updatedAt: number
+  source?: ConfigSource
 }
 
 /** What the panel sends when saving a configuration. For secret vars, value `null` keeps the
@@ -53,6 +60,7 @@ export interface ConfigInput {
   allowMultiple: boolean
   autoRestart: AutoRestartConfig
   enabled: boolean
+  source?: ConfigSource
 }
 
 export interface GroupDTO {
@@ -98,6 +106,9 @@ export interface EffectiveSettings {
   notifyOnFailure: boolean
   persistTailLines: number
   persistTailKiB: number
+  aiBaseUrl: string
+  aiModel: string
+  aiApiKeyEnv: string
 }
 
 export interface Snapshot {
@@ -133,6 +144,109 @@ export interface StartResult extends OpResult {
   consoleId?: string
 }
 
+// ---------- VS Code import ----------
+
+export interface WorkspaceChoice {
+  id: string | null
+  name: string
+  path: string
+  focused: boolean
+  hostId: string | null
+}
+
+export interface WorkspaceListResult {
+  ok: boolean
+  workspaces: WorkspaceChoice[]
+  error?: string
+}
+
+export type ImportEntryStatus = 'new' | 'exists' | 'changed' | 'conflict' | 'unsupported'
+
+export interface ImportEntry {
+  key: string
+  file: 'launch.json' | 'tasks.json'
+  name: string
+  status: ImportEntryStatus
+  reason?: string
+  warnings: string[]
+  errors: FieldError[]
+  input?: ConfigInput
+  existingId?: string | null
+  commandPreview?: string
+}
+
+export interface ImportPreview {
+  ok: boolean
+  workspacePath: string
+  entries: ImportEntry[]
+  notes: string[]
+  error?: string
+}
+
+export interface ImportResult {
+  ok: boolean
+  imported: number
+  updated: number
+  skipped: number
+  errors: FieldError[]
+  error?: string
+}
+
+// ---------- AI suggest ----------
+
+export type AiKeySource = 'secret' | 'env' | 'none'
+
+export interface AiStatus {
+  baseUrl: string
+  model: string
+  apiKeyEnv: string
+  keySource: AiKeySource
+  ready: boolean
+  needsKey: boolean
+}
+
+export interface AiContextFile {
+  path: string
+  bytes: number
+}
+
+export interface AiContextSummary {
+  workspacePath: string
+  files: AiContextFile[]
+  existingConfigs: number
+  totalChars: number
+  truncated: boolean
+  note?: string
+}
+
+export interface AiSuggestion {
+  key: string
+  input: ConfigInput
+  valid: boolean
+  errors: FieldError[]
+  warnings: string[]
+  reason: string
+}
+
+export interface AiSuggestResult {
+  ok: boolean
+  suggestions: AiSuggestion[]
+  context?: AiContextSummary
+  model?: string
+  error?: string
+}
+
+export interface AiContextResult {
+  ok: boolean
+  context?: AiContextSummary
+  error?: string
+}
+
+export interface AiSetKeyResult {
+  ok: boolean
+  error?: string
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'launcher.snapshot': { output: Snapshot }
@@ -148,6 +262,17 @@ declare module 'orca' {
     }
     'console.clear': { input: { consoleId: string }; output: OpResult }
     'console.close': { input: { consoleId: string }; output: OpResult }
+    'workspaces.list': { input: Record<string, never>; output: WorkspaceListResult }
+    'vscode.scan': { input: { workspacePath: string }; output: ImportPreview }
+    'vscode.import': {
+      input: { workspacePath: string; keys: string[]; updateExisting?: boolean }
+      output: ImportResult
+    }
+    'ai.status': { input: Record<string, never>; output: AiStatus }
+    'ai.context': { input: { workspacePath: string }; output: AiContextResult }
+    'ai.suggest': { input: { workspacePath: string }; output: AiSuggestResult }
+    'ai.setKey': { input: { value: string }; output: AiSetKeyResult }
+    'ai.clearKey': { input: Record<string, never>; output: AiSetKeyResult }
   }
   interface PluginPanelEvents {
     'launcher.changed': { revision: number; configsChanged: boolean; consoles: ConsoleMeta[] }

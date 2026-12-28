@@ -6,6 +6,7 @@ import type {
   AutoRestartConfig,
   AutoRestartMode,
   ConfigInput,
+  ConfigSource,
   EffectiveSettings,
   ExecMode,
   FieldError,
@@ -49,6 +50,7 @@ export interface StoredConfig {
   enabled: boolean
   createdAt: number
   updatedAt: number
+  source?: ConfigSource
 }
 
 export interface NormalizedEnv {
@@ -79,8 +81,15 @@ export const DEFAULT_SETTINGS: EffectiveSettings = {
   autoScroll: true,
   notifyOnFailure: true,
   persistTailLines: 200,
-  persistTailKiB: 32
+  persistTailKiB: 32,
+  aiBaseUrl: 'https://api.openai.com/v1',
+  aiModel: 'gpt-4o-mini',
+  aiApiKeyEnv: 'OPENAI_API_KEY'
 }
+
+export const MAX_AI_BASE_URL = 500
+export const MAX_AI_MODEL = 120
+export const MAX_AI_KEY_ENV = 128
 
 export function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
@@ -97,6 +106,13 @@ export function parseSettings(raw: unknown): EffectiveSettings {
     const v = rec[key]
     return typeof v === 'boolean' ? v : fallback
   }
+  const text = (key: keyof EffectiveSettings, fallback: string, max: number): string => {
+    const v = rec[key]
+    if (typeof v !== 'string') return fallback
+    const trimmed = v.trim()
+    if (trimmed.length === 0) return fallback
+    return trimmed.slice(0, max)
+  }
   return {
     maxConsoleLines: clampInt(rec.maxConsoleLines, DEFAULT_SETTINGS.maxConsoleLines, 100, 20000),
     maxConsoleKiB: clampInt(rec.maxConsoleKiB, DEFAULT_SETTINGS.maxConsoleKiB, 64, 8192),
@@ -105,8 +121,37 @@ export function parseSettings(raw: unknown): EffectiveSettings {
     autoScroll: bool('autoScroll', DEFAULT_SETTINGS.autoScroll),
     notifyOnFailure: bool('notifyOnFailure', DEFAULT_SETTINGS.notifyOnFailure),
     persistTailLines: clampInt(rec.persistTailLines, DEFAULT_SETTINGS.persistTailLines, 0, 1000),
-    persistTailKiB: clampInt(rec.persistTailKiB, DEFAULT_SETTINGS.persistTailKiB, 4, 256)
+    persistTailKiB: clampInt(rec.persistTailKiB, DEFAULT_SETTINGS.persistTailKiB, 4, 256),
+    aiBaseUrl: text('aiBaseUrl', DEFAULT_SETTINGS.aiBaseUrl, MAX_AI_BASE_URL),
+    aiModel: text('aiModel', DEFAULT_SETTINGS.aiModel, MAX_AI_MODEL),
+    aiApiKeyEnv: text('aiApiKeyEnv', DEFAULT_SETTINGS.aiApiKeyEnv, MAX_AI_KEY_ENV)
   }
+}
+
+/** Accepts a `{ file, name }` source marker for imported configurations. */
+export function normalizeSource(raw: unknown): ConfigSource | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  const file = rec.file === 'launch.json' || rec.file === 'tasks.json' ? rec.file : null
+  const name = typeof rec.name === 'string' ? rec.name.trim() : ''
+  if (!file || name.length === 0 || name.length > MAX_NAME) return undefined
+  return { file, name }
+}
+
+/** Replaces `${env:NAME}` with the current value of NAME (empty string when unset) and records
+ *  the names that were missing. Other `${...}` placeholders are left untouched. */
+export function substituteEnvVars(
+  text: string,
+  env: Record<string, string>,
+  missing?: Set<string>
+): string {
+  if (!text.includes('${env:')) return text
+  return text.replace(/\$\{env:([^}]+)\}/g, (_match, name: string) => {
+    const key = name.trim()
+    if (Object.prototype.hasOwnProperty.call(env, key)) return env[key] ?? ''
+    missing?.add(key)
+    return ''
+  })
 }
 
 /** Key of one secret env value inside the plugin's encrypted secrets store. */

@@ -13,6 +13,8 @@
           <div class="pl-row pl-select-row">
             <select id="config-select" class="pl-select" aria-label="Configurazione salvata" title="Configurazione salvata"></select>
             <button id="btn-new" class="pl-icon-btn" type="button" title="Nuova configurazione" aria-label="Nuova configurazione"></button>
+            <button id="btn-import" class="pl-icon-btn" type="button" title="Importa da .vscode (launch.json / tasks.json)" aria-label="Importa da VS Code"></button>
+            <button id="btn-ai" class="pl-icon-btn" type="button" title="Suggerisci configurazioni con AI" aria-label="Suggerisci con AI"></button>
           </div>
           <div class="pl-row pl-actions">
             <button id="btn-start" class="pl-btn pl-btn-primary" type="button"></button>
@@ -28,6 +30,7 @@
           <div id="config-desc" class="pl-desc"></div>
           <div id="message" class="pl-msg" role="alert" hidden></div>
         </section>
+        <section id="tool-view" class="pl-view pl-tool" hidden></section>
         <section id="editor-view" class="pl-view pl-editor" hidden></section>
       </main>
 
