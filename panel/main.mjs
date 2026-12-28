@@ -19,8 +19,6 @@ const ICONS = {
   lock: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5a3.2 3.2 0 0 0-3.2 3.2V7H4a1 1 0 0 0-1 1v5.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-.8V4.7A3.2 3.2 0 0 0 8 1.5zm-1.6 5.5V4.7a1.6 1.6 0 0 1 3.2 0V7H6.4z"/></svg>',
   close:
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
-  download:
-    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8"/><path d="M4.8 7l3.2 3 3.2-3"/><path d="M2.6 13.2h10.8"/></svg>',
   sparkles:
     '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.4 1.6l1.45 3.75L12.6 6.8 8.85 8.25 7.4 12 5.95 8.25 2.2 6.8l3.75-1.45L7.4 1.6z"/><path d="M12.4 10.1l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z" opacity=".7"/></svg>',
   back: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>'
@@ -50,8 +48,8 @@ const els = {
   editorView: $('editor-view'),
   toolView: $('tool-view'),
   configSelect: $('config-select'),
+  workspaceLine: $('workspace-line'),
   btnNew: $('btn-new'),
-  btnImport: $('btn-import'),
   btnAi: $('btn-ai'),
   btnStart: $('btn-start'),
   btnStop: $('btn-stop'),
@@ -85,6 +83,7 @@ const state = {
   configs: [],
   groups: [],
   consoles: [],
+  activeWorkspace: null,
   settings: { ...DEFAULT_SETTINGS },
   selectedConfigId: null,
   selectedConsoleId: null,
@@ -279,6 +278,7 @@ function applySnapshot(snap) {
   state.configs = Array.isArray(snap.configs) ? snap.configs : []
   state.groups = Array.isArray(snap.groups) ? snap.groups : []
   state.consoles = Array.isArray(snap.consoles) ? snap.consoles : []
+  state.activeWorkspace = snap.activeWorkspace && typeof snap.activeWorkspace === 'object' ? snap.activeWorkspace : null
   if (snap.settings && typeof snap.settings === 'object') {
     state.settings = { ...DEFAULT_SETTINGS, ...snap.settings }
   }
@@ -552,8 +552,6 @@ function renderLauncher() {
 
   els.btnNew.innerHTML = ICONS.add
   els.btnNew.disabled = state.busy || state.configs.length >= 200
-  els.btnImport.innerHTML = ICONS.download
-  els.btnImport.disabled = state.busy
   els.btnAi.innerHTML = ICONS.sparkles
   els.btnAi.disabled = state.busy
   els.btnEdit.innerHTML = ICONS.edit
@@ -581,8 +579,19 @@ function renderLauncher() {
 
   renderStatus()
 
+  const ws = state.activeWorkspace
+  els.workspaceLine.hidden = !ws
+  if (ws) {
+    els.workspaceLine.textContent = `Workspace: ${ws.name}`
+    els.workspaceLine.title = ws.path
+  } else {
+    els.workspaceLine.textContent = ''
+  }
+
   if (!config) {
-    els.configDesc.textContent = 'Crea una configurazione con + per iniziare.'
+    els.configDesc.textContent = ws
+      ? `Nessuna configurazione per "${ws.name}". Crea con +, usa AI o aggiungi .vscode/launch.json.`
+      : 'Crea una configurazione con + per iniziare.'
   } else {
     const parts = []
     if (config.group) parts.push(`[${config.group}]`)
@@ -961,16 +970,213 @@ function openEditorForNew() {
   renderEditorOrLauncher()
 }
 
+function draftFromVscodeConfig(config) {
+  return {
+    name: config.name,
+    description: config.description ?? '',
+    group: config.group ?? '',
+    command: config.command ?? '',
+    argsText: (config.args ?? []).join(' '),
+    cwd: config.cwd ?? '',
+    envFilesText: (config.envFiles ?? []).join('\n'),
+    mode: config.mode === 'shell' ? 'shell' : 'direct',
+    source: config.source ?? null,
+    sourceEnvNames: config.sourceEnvNames ?? [],
+    env: (config.overrideEnv ?? []).map((entry) => ({
+      name: entry.name,
+      secret: entry.secret === true,
+      value: entry.secret === true ? '' : (entry.value ?? ''),
+      hasValue: entry.hasValue === true
+    }))
+  }
+}
+
 function openEditorForSelected() {
   const config = selectedConfig()
   if (!config) return
   state.tool = null
   state.toolBuiltFor = null
-  state.editing = { mode: 'edit', id: config.id, draft: draftFromConfig(config) }
+  state.editing =
+    config.origin === 'vscode'
+      ? { mode: 'overrides', id: config.id, draft: draftFromVscodeConfig(config) }
+      : { mode: 'edit', id: config.id, draft: draftFromConfig(config) }
   state.editorBuiltFor = null
   clearMessage()
   renderLauncher()
   renderEditorOrLauncher()
+}
+
+function createEnvListEditor(draft) {
+  const envList = h('div', { class: 'pl-env-list' })
+  const renderEnvRows = () => {
+    envList.textContent = ''
+    if (draft.env.length === 0) {
+      envList.append(h('div', { class: 'pl-hint', text: 'Nessuna variabile.' }))
+    }
+    draft.env.forEach((entry, index) => {
+      const nameEl = h('input', {
+        class: 'pl-input',
+        type: 'text',
+        placeholder: 'NOME',
+        value: entry.name,
+        spellcheck: 'false',
+        autocomplete: 'off',
+        oninput: (event) => {
+          entry.name = event.target.value
+        }
+      })
+      const valueEl = h('input', {
+        class: 'pl-input',
+        type: entry.secret ? 'password' : 'text',
+        placeholder: entry.secret ? (entry.hasValue ? '•••••• (invariato)' : 'Valore segreto') : 'Valore',
+        value: entry.value,
+        spellcheck: 'false',
+        autocomplete: 'off',
+        oninput: (event) => {
+          entry.value = event.target.value
+        }
+      })
+      const secretBtn = h('button', {
+        class: `pl-icon-btn${entry.secret ? ' active' : ''}`,
+        type: 'button',
+        title: 'Variabile segreta (salvata cifrata)',
+        'aria-label': 'Variabile segreta',
+        'aria-pressed': entry.secret ? 'true' : 'false',
+        onclick: () => {
+          entry.secret = !entry.secret
+          if (!entry.secret) {
+            entry.value = ''
+            entry.hasValue = false
+          }
+          renderEnvRows()
+        }
+      })
+      secretBtn.innerHTML = ICONS.lock
+      const removeBtn = h('button', {
+        class: 'pl-icon-btn',
+        type: 'button',
+        title: 'Rimuovi variabile',
+        'aria-label': 'Rimuovi variabile',
+        onclick: () => {
+          draft.env.splice(index, 1)
+          renderEnvRows()
+        }
+      })
+      removeBtn.innerHTML = ICONS.close
+      envList.append(h('div', { class: 'pl-env-row' }, nameEl, valueEl, secretBtn, removeBtn))
+    })
+  }
+  renderEnvRows()
+  const addButton = h('button', {
+    class: 'pl-btn',
+    type: 'button',
+    text: '+ Aggiungi variabile',
+    onclick: () => {
+      draft.env.push({ name: '', value: '', secret: false, hasValue: false })
+      renderEnvRows()
+    }
+  })
+  return { envList, addButton }
+}
+
+function envPayloadFromDraft(draft) {
+  return draft.env
+    .filter((entry) => entry.name.trim().length > 0 || entry.value.length > 0 || entry.secret)
+    .map((entry) => ({
+      name: entry.name.trim(),
+      secret: entry.secret,
+      value: entry.secret ? (entry.value.length > 0 ? entry.value : null) : entry.value
+    }))
+}
+
+function buildOverridesEditor(container, editing, draft) {
+  const errorBox = h('div', { class: 'pl-msg', hidden: true })
+  const showErrors = (errors) => {
+    errorBox.textContent = ''
+    if (!errors || errors.length === 0) {
+      errorBox.hidden = true
+      return
+    }
+    errorBox.hidden = false
+    for (const err of errors) {
+      const prefix = err.field && err.field !== '_' ? `${err.field}: ` : ''
+      errorBox.append(h('div', { text: `${prefix}${err.message}` }))
+    }
+  }
+  const readOnlyRow = (label, value) =>
+    h(
+      'div',
+      { class: 'pl-readonly-row' },
+      h('span', { class: 'pl-readonly-key', text: label }),
+      h('span', { class: 'pl-readonly-val', text: value && value.length > 0 ? value : '—' })
+    )
+  const commandLine = `${draft.command}${draft.argsText ? ` ${draft.argsText}` : ''}`
+  const envFileList = draft.envFilesText ? draft.envFilesText.split(/\r?\n/).filter(Boolean).join(', ') : ''
+  const sourceLabel = draft.source
+    ? `.vscode/${draft.source.file} · ${draft.source.name}`
+    : '.vscode/launch.json'
+  const summary = h(
+    'div',
+    { class: 'pl-readonly' },
+    readOnlyRow('Sorgente', sourceLabel),
+    readOnlyRow('Comando', commandLine),
+    readOnlyRow('Directory', draft.cwd),
+    readOnlyRow('File .env', envFileList),
+    readOnlyRow('Dal JSON', draft.sourceEnvNames.join(', '))
+  )
+  summary.title = 'Definita in .vscode: modifica il file JSON per cambiare comando, argomenti, cwd o envFile.'
+
+  const { envList, addButton } = createEnvListEditor(draft)
+  const envBlock = h(
+    'div',
+    { class: 'pl-field' },
+    h('div', { class: 'pl-field-label', text: "Override variabili d'ambiente" }),
+    envList,
+    addButton,
+    h('div', {
+      class: 'pl-hint pl-hint-inline',
+      text: 'Opzionale: queste variabili hanno precedenza su quelle di launch.json e dei file .env al prossimo avvio. Le variabili segrete sono salvate cifrate.'
+    })
+  )
+
+  const saveBtn = h('button', { class: 'pl-btn pl-btn-primary', type: 'button', text: 'Salva' })
+  const cancelBtn = h('button', { class: 'pl-btn', type: 'button', text: 'Annulla', onclick: () => closeEditor() })
+  saveBtn.addEventListener('click', async () => {
+    if (saveBtn.disabled) return
+    saveBtn.disabled = true
+    try {
+      const res = await request('config.overrides', { id: editing.id, env: envPayloadFromDraft(draft) })
+      if (!res || !res.ok) {
+        showErrors(res?.errors ?? [{ field: '_', message: 'Salvataggio fallito' }])
+        return
+      }
+      showErrors([])
+      state.selectedConfigId = res.config?.id ?? editing.id
+      state.editing = null
+      state.editorBuiltFor = null
+      clearMessage()
+      await refreshSnapshot()
+      renderEditorOrLauncher()
+      saveUi()
+    } catch (error) {
+      showErrors([{ field: '_', message: describeError(error) }])
+    } finally {
+      saveBtn.disabled = false
+    }
+  })
+
+  const header = h(
+    'div',
+    { class: 'pl-editor-head' },
+    h('span', { class: 'pl-editor-title', text: 'Configurazione VS Code' })
+  )
+  container.append(
+    header,
+    errorBox,
+    summary,
+    envBlock,
+    h('div', { class: 'pl-editor-actions' }, saveBtn, cancelBtn, h('span', { class: 'pl-spacer' }))
+  )
 }
 
 function closeEditor() {
@@ -1018,6 +1224,10 @@ function buildEditor() {
   const draft = editing.draft
   const container = els.editorView
   container.textContent = ''
+  if (editing.mode === 'overrides') {
+    buildOverridesEditor(container, editing, draft)
+    return
+  }
   const fieldNodes = new Map()
   const register = (field, node) => {
     const list = fieldNodes.get(field) ?? []
@@ -1181,80 +1391,14 @@ function buildEditor() {
   register('mode', modeSelect)
 
   // env
-  const envList = h('div', { class: 'pl-env-list' })
-  const renderEnvRows = () => {
-    envList.textContent = ''
-    if (draft.env.length === 0) {
-      envList.append(h('div', { class: 'pl-hint', text: 'Nessuna variabile.' }))
-    }
-    draft.env.forEach((entry, index) => {
-      const nameEl = h('input', {
-        class: 'pl-input',
-        type: 'text',
-        placeholder: 'NOME',
-        value: entry.name,
-        spellcheck: 'false',
-        autocomplete: 'off',
-        oninput: (event) => {
-          entry.name = event.target.value
-        }
-      })
-      const valueEl = h('input', {
-        class: 'pl-input',
-        type: entry.secret ? 'password' : 'text',
-        placeholder: entry.secret ? (entry.hasValue ? '•••••• (invariato)' : 'Valore segreto') : 'Valore',
-        value: entry.value,
-        spellcheck: 'false',
-        autocomplete: 'off',
-        oninput: (event) => {
-          entry.value = event.target.value
-        }
-      })
-      const secretBtn = h('button', {
-        class: `pl-icon-btn${entry.secret ? ' active' : ''}`,
-        type: 'button',
-        title: 'Variabile segreta (salvata cifrata)',
-        'aria-label': 'Variabile segreta',
-        'aria-pressed': entry.secret ? 'true' : 'false',
-        onclick: () => {
-          entry.secret = !entry.secret
-          if (!entry.secret) {
-            entry.value = ''
-            entry.hasValue = false
-          }
-          renderEnvRows()
-        }
-      })
-      secretBtn.innerHTML = ICONS.lock
-      const removeBtn = h('button', {
-        class: 'pl-icon-btn',
-        type: 'button',
-        title: 'Rimuovi variabile',
-        'aria-label': 'Rimuovi variabile',
-        onclick: () => {
-          draft.env.splice(index, 1)
-          renderEnvRows()
-        }
-      })
-      removeBtn.innerHTML = ICONS.close
-      envList.append(h('div', { class: 'pl-env-row' }, nameEl, valueEl, secretBtn, removeBtn))
-    })
-  }
-  renderEnvRows()
+  const { envList, addButton: addEnvButton } = createEnvListEditor(draft)
+  register('env', envList)
   const envBlock = h(
     'div',
     { class: 'pl-field' },
     h('div', { class: 'pl-field-label', text: "Variabili d'ambiente" }),
     envList,
-    h('button', {
-      class: 'pl-btn',
-      type: 'button',
-      text: '+ Aggiungi variabile',
-      onclick: () => {
-        draft.env.push({ name: '', value: '', secret: false, hasValue: false })
-        renderEnvRows()
-      }
-    }),
+    addEnvButton,
     h('div', {
       class: 'pl-hint pl-hint-inline',
       text: 'Le variabili segrete sono salvate cifrate e non vengono mostrate. Lascia vuoto per mantenere il valore esistente; rimuovi la riga per eliminarlo.'
@@ -1319,13 +1463,7 @@ function buildEditor() {
       .split(/\r?\n/)
       .map((line) => line.replace(/\r$/, ''))
       .filter((line) => line.length > 0)
-    const env = draft.env
-      .filter((entry) => entry.name.trim().length > 0 || entry.value.length > 0 || entry.secret)
-      .map((entry) => ({
-        name: entry.name.trim(),
-        secret: entry.secret,
-        value: entry.secret ? (entry.value.length > 0 ? entry.value : null) : entry.value
-      }))
+    const env = envPayloadFromDraft(draft)
     const envFiles = draft.envFilesText
       .split(/\r?\n/)
       .map((line) => line.trim())
@@ -1462,15 +1600,7 @@ function buildEditor() {
   container._showErrors = showErrors
 }
 
-// ---------- tool views: VS Code import & AI suggestions ----------
-
-const IMPORT_STATUS_LABELS = {
-  new: 'Nuova',
-  exists: 'Già presente',
-  changed: 'Modificata',
-  conflict: 'Conflitto',
-  unsupported: 'Non supportata'
-}
+// ---------- tool views: AI suggestions ----------
 
 function formatBytes(count) {
   if (typeof count !== 'number' || !Number.isFinite(count)) return ''
@@ -1494,8 +1624,7 @@ function renderToolView() {
   const container = els.toolView
   container.textContent = ''
   if (!state.tool) return
-  if (state.tool.kind === 'import') renderImportView(container, state.tool)
-  else renderAiView(container, state.tool)
+  renderAiView(container, state.tool)
 }
 
 function toolHeader(container, title) {
@@ -1592,224 +1721,6 @@ function workspaceControls(tool, { actionLabel, onAction, busy }) {
     )
   }
   return node
-}
-
-// ---- VS Code import ----
-
-function openImportTool() {
-  const tool = {
-    kind: 'import',
-    loading: false,
-    busy: false,
-    workspacePath: '',
-    workspaces: [],
-    workspacesError: '',
-    scanned: false,
-    entries: [],
-    notes: [],
-    selected: new Set(),
-    error: '',
-    info: ''
-  }
-  state.editing = null
-  state.editorBuiltFor = null
-  state.tool = tool
-  state.toolBuiltFor = null
-  clearMessage()
-  renderLauncher()
-  renderEditorOrLauncher()
-  void (async () => {
-    await fillWorkspaces(tool)
-    if (state.tool !== tool) return
-    renderToolRefresh(tool)
-    if (tool.workspacePath) void scanImport(tool)
-  })()
-}
-
-async function scanImport(tool) {
-  if (state.tool !== tool || tool.busy || tool.loading) return
-  const target = (tool.workspacePath ?? '').trim()
-  if (!target) {
-    tool.error = 'Seleziona un workspace o indica un percorso'
-    tool.info = ''
-    renderToolRefresh(tool)
-    return
-  }
-  tool.loading = true
-  tool.error = ''
-  renderToolRefresh(tool)
-  try {
-    const res = await request('vscode.scan', { workspacePath: target })
-    if (state.tool !== tool) return
-    if (!res || !res.ok) {
-      tool.error = res?.error ?? 'Analisi fallita'
-      tool.scanned = false
-      tool.entries = []
-      tool.notes = []
-      tool.selected = new Set()
-      tool.info = ''
-    } else {
-      tool.scanned = true
-      tool.entries = Array.isArray(res.entries) ? res.entries : []
-      tool.notes = Array.isArray(res.notes) ? res.notes : []
-      tool.selected = new Set(tool.entries.filter((entry) => entry.status === 'new').map((entry) => entry.key))
-    }
-  } catch (error) {
-    if (state.tool !== tool) return
-    tool.error = `Analisi fallita: ${describeError(error)}`
-  } finally {
-    tool.loading = false
-    renderToolRefresh(tool)
-  }
-}
-
-async function runImport(tool) {
-  if (state.tool !== tool || tool.busy) return
-  const keys = [...tool.selected]
-  if (keys.length === 0) return
-  const updateExisting = tool.entries.some((entry) => entry.status === 'changed' && tool.selected.has(entry.key))
-  tool.busy = true
-  tool.error = ''
-  tool.info = ''
-  renderToolRefresh(tool)
-  try {
-    const res = await request('vscode.import', {
-      workspacePath: (tool.workspacePath ?? '').trim(),
-      keys,
-      updateExisting
-    })
-    if (state.tool !== tool) return
-    if (!res || !res.ok) {
-      tool.error = res?.error ?? 'Import fallito'
-    } else {
-      const info = `Importate: ${res.imported} · aggiornate: ${res.updated} · saltate: ${res.skipped}`
-      const errors = Array.isArray(res.errors)
-        ? res.errors.map((e) => `${e.field && e.field !== '_' ? `${e.field}: ` : ''}${e.message}`)
-        : []
-      tool.busy = false
-      renderToolRefresh(tool)
-      if (res.imported + res.updated > 0) {
-        showToast('Importazione completata')
-        await refreshSnapshot()
-      }
-      if (state.tool !== tool) return
-      tool.info = info
-      tool.error = errors.join('\n')
-      await scanImport(tool)
-      if (state.tool !== tool) return
-      tool.info = info
-      tool.error = errors.join('\n')
-    }
-  } catch (error) {
-    if (state.tool !== tool) return
-    tool.error = `Import fallito: ${describeError(error)}`
-  } finally {
-    tool.busy = false
-    if (state.tool === tool) renderToolRefresh(tool)
-  }
-}
-
-function renderImportView(container, tool) {
-  toolHeader(container, 'Importa da VS Code')
-  container.append(
-    h('div', {
-      class: 'pl-hint pl-tool-intro',
-      text: 'Legge .vscode/launch.json e .vscode/tasks.json del workspace locale. Le configurazioni importate non vengono eseguite automaticamente: restano modificabili e si avviano solo su richiesta.'
-    })
-  )
-  container.append(
-    workspaceControls(tool, {
-      actionLabel: tool.loading ? 'Analisi…' : 'Analizza',
-      busy: tool.loading || tool.busy,
-      onAction: () => {
-        void scanImport(tool)
-      }
-    })
-  )
-  toolNotice(container, tool)
-  if (tool.loading && !tool.scanned) {
-    container.append(h('div', { class: 'pl-hint', text: 'Analisi di .vscode in corso…' }))
-    return
-  }
-  if (!tool.scanned) return
-  for (const note of tool.notes) {
-    container.append(h('div', { class: 'pl-import-note', text: note }))
-  }
-  if (tool.entries.length === 0) {
-    container.append(h('div', { class: 'pl-hint', text: 'Nessuna configurazione da importare.' }))
-    return
-  }
-  const counts = { new: 0, exists: 0, changed: 0, conflict: 0, unsupported: 0 }
-  for (const entry of tool.entries) counts[entry.status] = (counts[entry.status] ?? 0) + 1
-  const summary = [
-    `${counts.new} nuove`,
-    `${counts.changed} modificate`,
-    `${counts.exists} già presenti`,
-    counts.conflict > 0 ? `${counts.conflict} in conflitto` : '',
-    counts.unsupported > 0 ? `${counts.unsupported} non supportate` : ''
-  ]
-    .filter(Boolean)
-    .join(' · ')
-  const selectNew = h('button', {
-    class: 'pl-link-btn',
-    type: 'button',
-    text: 'Seleziona nuove',
-    disabled: tool.busy,
-    onclick: () => {
-      tool.selected = new Set(tool.entries.filter((e) => e.status === 'new').map((e) => e.key))
-      renderToolRefresh(tool)
-    }
-  })
-  const clearSel = h('button', {
-    class: 'pl-link-btn',
-    type: 'button',
-    text: 'Deseleziona tutte',
-    disabled: tool.busy,
-    onclick: () => {
-      tool.selected = new Set()
-      renderToolRefresh(tool)
-    }
-  })
-  container.append(h('div', { class: 'pl-import-summary' }, h('span', { text: summary }), h('span', { class: 'pl-spacer' }), selectNew, clearSel))
-  const list = h('div', { class: 'pl-import-list' })
-  for (const entry of tool.entries) {
-    const selectable = (entry.status === 'new' || entry.status === 'changed') && !tool.busy
-    const checkbox = h('input', {
-      type: 'checkbox',
-      checked: tool.selected.has(entry.key),
-      disabled: !selectable,
-      'aria-label': `Seleziona ${entry.name}`,
-      onchange: (event) => {
-        if (event.target.checked) tool.selected.add(entry.key)
-        else tool.selected.delete(entry.key)
-        renderToolRefresh(tool)
-      }
-    })
-    const head = h(
-      'div',
-      { class: 'pl-import-item-head' },
-      checkbox,
-      h('span', { class: 'pl-import-name', text: entry.name }),
-      h('span', { class: `pl-badge pl-badge-${entry.status}`, text: IMPORT_STATUS_LABELS[entry.status] ?? entry.status }),
-      h('span', { class: 'pl-import-file', text: `.vscode/${entry.file}` })
-    )
-    const item = h('div', { class: `pl-import-item is-${entry.status}` }, head)
-    if (entry.commandPreview) item.append(h('div', { class: 'pl-import-cmd', text: entry.commandPreview }))
-    if (entry.reason) item.append(h('div', { class: 'pl-import-err', text: entry.reason }))
-    for (const warning of entry.warnings ?? []) item.append(h('div', { class: 'pl-import-warn', text: `⚠ ${warning}` }))
-    list.append(item)
-  }
-  container.append(list)
-  const importBtn = h('button', {
-    class: 'pl-btn pl-btn-primary',
-    type: 'button',
-    text: tool.busy ? 'Importazione…' : `Importa selezionati (${tool.selected.size})`,
-    disabled: tool.busy || tool.selected.size === 0,
-    onclick: () => {
-      void runImport(tool)
-    }
-  })
-  container.append(h('div', { class: 'pl-tool-actions' }, importBtn))
 }
 
 // ---- AI suggestions ----
@@ -2267,9 +2178,6 @@ function wireEvents() {
   })
   els.btnNew.addEventListener('click', () => {
     if (!state.busy) openEditorForNew()
-  })
-  els.btnImport.addEventListener('click', () => {
-    if (!state.busy) openImportTool()
   })
   els.btnAi.addEventListener('click', () => {
     if (!state.busy) openAiTool()

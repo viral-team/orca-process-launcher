@@ -25,20 +25,29 @@ launch configurations.
 - **Security**: processes run with the current user's privileges; configuration validation
   (paths, env names, commands); secret env values live only in Orca's encrypted secrets store,
   never reach the panel or configuration storage, and are masked in console output.
-- **VS Code import**: reads `.vscode/launch.json` and `.vscode/tasks.json` (JSONC) from a local
-  Orca workspace. Debugger-backed launch configurations are imported as plain processes with the
-  debugger bypassed: `node`/`pwa-node`/`node-terminal`, `npm`, `python`/`debugpy`, `go`,
-  `coreclr`/`dotnet`, `cppdbg`/`lldb`/`swift`, `rust`/`gdb`, `php`/`phpdbg`, `ruby`/`rdbg`,
-  `perl`/`perl5db`, `bash`/`sh`; `process`/`shell`/`npm` tasks with platform overrides. For
-  example a `debugpy` configuration with `module: "uvicorn"` runs `python -m uvicorn …`.
-  `attach` requests, browser debuggers and unsupported variables are reported, not imported.
-  `${workspaceFolder}` is resolved at import; `${env:NAME}` stays in the configuration and is
-  resolved at spawn time. `envFile` entries (`launch.json`) become live references: the `.env`
-  file is read at every launch, so edits apply on the next start and its values (often secrets)
-  are never copied into the plugin storage or shown in the editor; credential-looking keys from
-  the file are masked in console output. Explicit configuration variables override `.env`
-  values. Re-import shows new / present / changed / conflict entries; imported configurations
-  remember their source and are never executed on import.
+- **Workspace-scoped launcher**: the selector follows Orca's focused workspace
+  (`workspace:read` + the `workspace.changed` event). Configurations created with `+` or the AI
+  tool are stored with that workspace path and appear only there; manual configurations saved
+  before v0.3 (without a workspace) stay visible everywhere. A workspace with no
+  `.vscode/launch.json`/`tasks.json` and no saved configurations shows an empty selector.
+- **Live VS Code configurations**: `.vscode/launch.json` and `.vscode/tasks.json` (JSONC) of the
+  focused workspace appear automatically in the selector and are read live (`.vscode` changes
+  and workspace switches refresh the list; nothing is copied into plugin storage). Debugger-backed
+  launch configurations run as plain processes with the debugger bypassed:
+  `node`/`pwa-node`/`node-terminal`, `npm`, `python`/`debugpy`, `go`, `coreclr`/`dotnet`,
+  `cppdbg`/`lldb`/`swift`, `rust`/`gdb`, `php`/`phpdbg`, `ruby`/`rdbg`, `perl`/`perl5db`,
+  `bash`/`sh`; `process`/`shell`/`npm` tasks with platform overrides. For example a `debugpy`
+  configuration with `module: "uvicorn"` runs `python -m uvicorn …`; `cwd` and the Python
+  interpreter come from the JSON (`python`/`pythonPath`, or a `.venv` under the cwd/workspace
+  when none is declared). `attach` requests, browser debuggers and unsupported variables are
+  skipped. `${workspaceFolder}` resolves to the workspace root; `${env:NAME}` resolves at spawn
+  time. `envFile` entries are live references: the `.env` file is read at every launch, so edits
+  apply on the next start and its values (often secrets) are never copied into plugin storage or
+  shown in the editor; credential-looking values are masked in console output. The editor for
+  these entries is read-only for command/args/cwd/envFile and offers optional environment
+  overrides (secret-aware, stored separately, applied over the JSON variables and `.env`).
+- **Security note**: legacy snapshots imported by v0.2.x (copied `env` values and `source`
+  markers) are dropped on load and the configuration store is rewritten without them.
 - **AI suggestions** (optional, off until configured): an OpenAI-compatible Chat Completions
   endpoint (Ollama, LM Studio, OpenRouter, OpenAI, ...) proposes launch configurations from a
   bounded workspace context (file listing + `package.json`, `pyproject.toml`, `Cargo.toml`,
@@ -56,8 +65,9 @@ launch configurations.
   and the plugin bridge (`orca.plugin.request` / `orca.plugin.on`). The panel never spawns or
   kills anything itself.
 - Workers: configuration manager, process manager, output stream handler, console manager,
-  persistence layer, VS Code importer (`vscode.ts`), project context collector (`context.ts`) and
-  AI client (`ai.ts`) are separate modules under `src/`.
+  persistence layer, workspace-scoped VS Code discovery (`workspace-configs.ts`), JSONC mapping
+  (`vscode.ts`), project context collector (`context.ts`) and AI client (`ai.ts`) are separate
+  modules under `src/`.
 - Settings (Settings › Plugins): console buffer limits, stop grace, confirmations, notifications,
   persisted console tail, and AI provider (`aiBaseUrl`, `aiModel`, `aiApiKeyEnv`).
 
@@ -70,4 +80,5 @@ orca plugin validate .
 orca plugin dev watch . --check --shot ./.orca/shots
 ```
 
-Requires Orca `>=1.4.291` and the `workspace:read` capability (for the local workspace picker).
+Requires Orca `>=1.4.291` and the `workspace:read` capability (focused workspace resolution),
+plus the `workspace.changed` event contribution to follow workspace switches.

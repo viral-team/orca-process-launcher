@@ -10,15 +10,14 @@ import type {
   AiSetKeyResult,
   AiStatus,
   AiSuggestResult,
+  ConfigDTO,
   ConfigSaveResult,
   ConsoleReadResult,
   FieldError,
-  ImportPreview,
-  ImportResult,
+  GroupDTO,
   OpResult,
   Snapshot,
-  StartResult,
-  WorkspaceListResult
+  StartResult
 } from './protocol.ts'
 import {
   AI_SECRET_KEY,
@@ -29,10 +28,10 @@ import {
   parseSuggestions
 } from './ai.ts'
 import { ConfigurationManager } from './config-manager.ts'
+import type { StoredConsoleTail } from './console-manager.ts'
+import { ConsoleManager } from './console-manager.ts'
 import { gatherProjectContext } from './context.ts'
 import { isSensitiveVarName, parseEnvFile } from './dotenv.ts'
-import { buildImportPlan } from './vscode.ts'
-import { ConsoleManager } from './console-manager.ts'
 import type { StoredConfig } from './model.ts'
 import { errorMessage, expandHome, parseSettings, secretKey, substituteEnvVars } from './model.ts'
 import type { HistoryEntry } from './persistence.ts'
@@ -48,15 +47,18 @@ import {
 import type { ResolvedEnv } from './process-manager.ts'
 import { ProcessManager, reconcileOrphans } from './process-manager.ts'
 import { openOwnPanel } from './open-panel.ts'
+import { WorkspaceConfigs, listLocalWorkspaces } from './workspace-configs.ts'
 
 class WorkerRuntime {
   private readonly orca: OrcaWorkerApi
   private configManager!: ConfigurationManager
   private consoles!: ConsoleManager
+  private workspaceConfigs!: WorkspaceConfigs
   private pm!: ProcessManager
   private readonly queue: SaveQueue
   private settings = parseSettings(undefined)
   private history: HistoryEntry[] = []
+  private allTails: StoredConsoleTail[] = []
   private revision = 0
   private configsChanged = false
   private broadcastTimer: NodeJS.Timeout | null = null
@@ -78,9 +80,18 @@ class WorkerRuntime {
       isBusy: (id) => this.pm.isBusy(id),
       onChanged: () => this.markConfigsChanged()
     })
+    this.workspaceConfigs = new WorkspaceConfigs({
+      host: orca.host,
+      storage: orca.storage,
+      secrets: orca.secrets,
+      platform: process.platform,
+      homeDir: os.homedir(),
+      onChange: () => this.markConfigsChanged(),
+      log: (message) => this.orca.log(message)
+    })
     this.pm = new ProcessManager({
       consoles: this.consoles,
-      getConfig: (id) => this.configManager.get(id),
+      getConfig: (id) => this.resolveConfig(id),
       getSettings: () => this.settings,
       resolveEnv: (config) => this.resolveEnv(config),
       onChanged: (immediate) => this.markChanged(immediate === true),
@@ -108,6 +119,15 @@ class WorkerRuntime {
     } catch (error) {
       this.orca.log(`command registration failed: ${errorMessage(error)}`)
     }
+    try {
+      this.disposables.push(
+        this.orca.events.on('workspace.changed', () => {
+          void this.handleWorkspaceEvent()
+        })
+      )
+    } catch (error) {
+      this.orca.log(`workspace event subscription failed: ${errorMessage(error)}`)
+    }
     this.ready = this.init()
   }
 
@@ -121,17 +141,14 @@ class WorkerRuntime {
       )
       await this.configManager.load()
       this.history = await loadHistory(this.orca.storage).catch(() => [])
-      const validIds = new Set(this.configManager.list().map((config) => config.id))
-      const tails = await loadTails(this.orca.storage).catch(() => [])
-      this.consoles.restoreTails(
-        tails.filter((tail) => validIds.has(tail.configId)),
-        validIds
-      )
+      await this.workspaceConfigs.init().catch((error) => this.orca.log(`workspace init failed: ${errorMessage(error)}`))
+      this.allTails = await loadTails(this.orca.storage).catch(() => [])
+      this.restoreVisibleTails()
       const runtime = await loadRuntime(this.orca.storage).catch(() => [])
       if (runtime.length > 0) {
         reconcileOrphans(runtime, {
           consoles: this.consoles,
-          getConfig: (id) => this.configManager.get(id),
+          getConfig: (id) => this.resolveConfig(id),
           onHistory: (entry) => this.pushHistory(entry),
           log: (message) => this.orca.log(message)
         })
@@ -179,10 +196,11 @@ class WorkerRuntime {
     clearTimeout(this.broadcastTimer)
     this.broadcastTimer = null
     this.revision += 1
+    const visibleIds = this.visibleConfigIds()
     const payload = {
       revision: this.revision,
       configsChanged: this.configsChanged,
-      consoles: this.consoles.allMetas()
+      consoles: this.consoles.allMetas().filter((meta) => visibleIds.has(meta.configId))
     }
     this.configsChanged = false
     try {
@@ -282,6 +300,9 @@ class WorkerRuntime {
     for (const entry of config.env) {
       if (!entry.secret) {
         env[entry.name] = entry.value
+        if (isSensitiveVarName(entry.name) && entry.value.length >= 6 && !secrets.includes(entry.value)) {
+          secrets.push(entry.value)
+        }
         continue
       }
       let value: string | null = null
@@ -298,18 +319,52 @@ class WorkerRuntime {
   }
 
   private async snapshot(): Promise<Snapshot> {
-    const configs = await this.configManager.allDTOs()
+    try {
+      await this.workspaceConfigs.refresh()
+    } catch (error) {
+      this.orca.log(`workspace refresh failed: ${errorMessage(error)}`)
+    }
+    const active = this.workspaceConfigs.activeWorkspace
+    const visibleManual = this.configManager
+      .list()
+      .filter((config) => !config.workspacePath || (active !== null && config.workspacePath === active.path))
+    const manualDTOs = await Promise.all(visibleManual.map((config) => this.configManager.toDTO(config)))
+    const virtualDTOs = await this.workspaceConfigs.dtos()
+    const configs: ConfigDTO[] = [...virtualDTOs, ...manualDTOs]
+    const groups = this.computeGroups(configs)
+    const visibleIds = new Set(configs.map((config) => config.id))
     return {
       configs,
-      groups: this.configManager.groups(),
-      consoles: this.consoles.allMetas(),
+      groups,
+      consoles: this.consoles.allMetas().filter((meta) => visibleIds.has(meta.configId)),
       settings: { ...this.settings },
+      activeWorkspace: active ? { id: active.id, name: active.name, path: active.path } : null,
       revision: this.revision
     }
   }
 
+  private computeGroups(configs: readonly ConfigDTO[]): GroupDTO[] {
+    const counts = new Map<string, number>()
+    for (const config of configs) {
+      if (!config.group) continue
+      counts.set(config.group, (counts.get(config.group) ?? 0) + 1)
+    }
+    return [...counts.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'it'))
+  }
+
   private async saveConfig(input: unknown): Promise<ConfigSaveResult> {
-    const result = await this.configManager.save(input)
+    let effective = input
+    if (typeof input === 'object' && input !== null && !Array.isArray(input)) {
+      const rec = input as Record<string, unknown>
+      const hasId = typeof rec.id === 'string' && rec.id.trim().length > 0
+      const active = this.workspaceConfigs.activeWorkspace
+      if (!hasId && active && rec.workspacePath === undefined && rec.workspacePath !== null) {
+        effective = { ...rec, workspacePath: active.path }
+      }
+    }
+    const result = await this.configManager.save(effective)
     if (result.ok && result.config) {
       if (!result.config.enabled) this.pm.cancelAutoRestart(result.config.id)
       this.scheduleTailSave(200)
@@ -318,6 +373,15 @@ class WorkerRuntime {
   }
 
   private async deleteConfig(input: { id: string }): Promise<OpResult> {
+    if (this.workspaceConfigs.getEntry(input.id)) {
+      return {
+        ok: false,
+        error: {
+          field: 'config',
+          message: 'Configurazione derivata da .vscode: modifica launch.json/tasks.json per rimuoverla.'
+        }
+      }
+    }
     const result = await this.configManager.delete(input.id)
     if (result.ok) {
       this.consoles.removeForConfig(input.id)
@@ -327,10 +391,22 @@ class WorkerRuntime {
     return result
   }
 
+  private async saveOverrides(input: { id: string; env: unknown }): Promise<ConfigSaveResult> {
+    const result = await this.workspaceConfigs.saveOverrides(input.id, input.env)
+    if (result.ok) this.flushBroadcastNow()
+    return result
+  }
+
   private async startConfig(input: { configId: string }): Promise<StartResult> {
+    await this.workspaceConfigs.refresh().catch(() => undefined)
     const result = await this.pm.start(input.configId)
     if (result.ok) this.flushBroadcastNow()
     return result
+  }
+
+  private async restartConfig(configId: string): Promise<OpResult> {
+    await this.workspaceConfigs.refresh().catch(() => undefined)
+    return this.pm.restart(configId)
   }
 
   private checkWorkspacePath(raw: unknown): { ok: true; dir: string } | { ok: false; error: string } {
@@ -346,99 +422,33 @@ class WorkerRuntime {
     return { ok: true, dir }
   }
 
-  private readOptionalText(file: string, maxBytes: number): { text: string | null; tooBig: boolean } {
+  private resolveConfig(id: string): StoredConfig | undefined {
+    return this.configManager.get(id) ?? this.workspaceConfigs.getConfig(id)
+  }
+
+  private visibleConfigIds(): Set<string> {
+    const active = this.workspaceConfigs.activeWorkspace
+    const ids = new Set<string>()
+    for (const config of this.configManager.list()) {
+      if (!config.workspacePath || (active !== null && config.workspacePath === active.path)) ids.add(config.id)
+    }
+    for (const entry of this.workspaceConfigs.virtualEntries()) ids.add(entry.id)
+    return ids
+  }
+
+  private restoreVisibleTails(): void {
+    this.consoles.restoreTails(this.allTails, this.visibleConfigIds())
+  }
+
+  private async handleWorkspaceEvent(): Promise<void> {
     try {
-      const stat = fs.statSync(file)
-      if (!stat.isFile()) return { text: null, tooBig: false }
-      if (stat.size > maxBytes) return { text: null, tooBig: true }
-      return { text: fs.readFileSync(file, 'utf8'), tooBig: false }
-    } catch {
-      return { text: null, tooBig: false }
-    }
-  }
-
-  private scanWorkspace(rawPath: unknown): ImportPreview {
-    const checked = this.checkWorkspacePath(rawPath)
-    if (!checked.ok) {
-      return { ok: false, workspacePath: typeof rawPath === 'string' ? rawPath : '', entries: [], notes: [], error: checked.error }
-    }
-    const dir = checked.dir
-    const maxBytes = 512 * 1024
-    const launch = this.readOptionalText(path.join(dir, '.vscode', 'launch.json'), maxBytes)
-    const tasks = this.readOptionalText(path.join(dir, '.vscode', 'tasks.json'), maxBytes)
-    const plan = buildImportPlan({
-      workspaceFolder: dir,
-      platform: process.platform,
-      launchText: launch.text,
-      tasksText: tasks.text,
-      existing: this.configManager.list(),
-      homeDir: os.homedir(),
-      readEnvFile: (absolutePath) => this.readOptionalText(absolutePath, 64 * 1024).text
-    })
-    if (launch.tooBig) plan.notes.push('.vscode/launch.json supera 512 KiB e non è stato letto')
-    if (tasks.tooBig) plan.notes.push('.vscode/tasks.json supera 512 KiB e non è stato letto')
-    return { ok: true, workspacePath: dir, entries: plan.entries, notes: plan.notes }
-  }
-
-  private async importFromVscode(input: {
-    workspacePath: string
-    keys: string[]
-    updateExisting?: boolean
-  }): Promise<ImportResult> {
-    const preview = this.scanWorkspace(input.workspacePath)
-    if (!preview.ok) {
-      return { ok: false, imported: 0, updated: 0, skipped: 0, errors: [], error: preview.error }
-    }
-    const wanted = new Set(Array.isArray(input.keys) ? input.keys.filter((key) => typeof key === 'string') : [])
-    let imported = 0
-    let updated = 0
-    let skipped = 0
-    const errors: FieldError[] = []
-    for (const entry of preview.entries) {
-      if (!wanted.has(entry.key)) continue
-      if (entry.status === 'new' && entry.input) {
-        const result = await this.configManager.save(entry.input)
-        if (result.ok) imported += 1
-        else {
-          skipped += 1
-          errors.push(...(result.errors ?? [{ field: entry.name, message: 'Salvataggio fallito' }]))
-        }
-      } else if (entry.status === 'changed' && input.updateExisting === true && entry.existingId && entry.input) {
-        const result = await this.configManager.save({ ...entry.input, id: entry.existingId })
-        if (result.ok) updated += 1
-        else {
-          skipped += 1
-          errors.push(...(result.errors ?? [{ field: entry.name, message: 'Aggiornamento fallito' }]))
-        }
-      } else {
-        skipped += 1
+      const result = await this.workspaceConfigs.refresh()
+      if (result.changed) {
+        this.restoreVisibleTails()
+        this.markConfigsChanged()
       }
-    }
-    if (imported + updated > 0) this.flushBroadcastNow()
-    return { ok: true, imported, updated, skipped, errors }
-  }
-
-  private async workspaceList(): Promise<WorkspaceListResult> {
-    try {
-      const [listed, context] = await Promise.all([
-        this.orca.host.call('workspace.list', {}),
-        this.orca.host.call('workspace.readContext', {}).catch(() => null)
-      ])
-      const focusedId = context && typeof context.workspaceId === 'string' ? context.workspaceId : null
-      const workspaces = listed.workspaces
-        .filter((workspace) => workspace.hostId === 'local' || workspace.hostId === null)
-        .slice(0, 50)
-        .map((workspace) => ({
-          id: workspace.id,
-          name: workspace.name,
-          path: workspace.path,
-          focused: focusedId !== null && workspace.id === focusedId,
-          hostId: workspace.hostId
-        }))
-        .sort((a, b) => Number(b.focused) - Number(a.focused) || a.name.localeCompare(b.name, 'it'))
-      return { ok: true, workspaces }
     } catch (error) {
-      return { ok: false, workspaces: [], error: errorMessage(error) }
+      this.orca.log(`workspace refresh failed: ${errorMessage(error)}`)
     }
   }
 
@@ -571,17 +581,13 @@ class WorkerRuntime {
       await this.ready
       return this.configManager.duplicate(input.id)
     })
+    this.orca.panels.handle('config.overrides', async (input) => {
+      await this.ready
+      return this.saveOverrides(input)
+    })
     this.orca.panels.handle('workspaces.list', async () => {
       await this.ready
-      return this.workspaceList()
-    })
-    this.orca.panels.handle('vscode.scan', async (input) => {
-      await this.ready
-      return this.scanWorkspace(input?.workspacePath)
-    })
-    this.orca.panels.handle('vscode.import', async (input) => {
-      await this.ready
-      return this.importFromVscode(input)
+      return listLocalWorkspaces(this.orca)
     })
     this.orca.panels.handle('ai.status', async () => {
       await this.ready
@@ -613,7 +619,7 @@ class WorkerRuntime {
     })
     this.orca.panels.handle('launcher.restart', async (input) => {
       await this.ready
-      return this.pm.restart(input.configId)
+      return this.restartConfig(input.configId)
     })
     this.orca.panels.handle('console.read', async (input): Promise<ConsoleReadResult> => {
       await this.ready
@@ -657,6 +663,7 @@ class WorkerRuntime {
       }
     }
     this.disposables = []
+    this.workspaceConfigs.deactivate()
     await this.pm.shutdown().catch((error) => this.orca.log(`shutdown: ${errorMessage(error)}`))
     this.queue.disposeTimers()
     const lines = this.settings.persistTailLines

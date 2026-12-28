@@ -263,6 +263,43 @@ body {
   -webkit-line-clamp: 2;
   overflow: hidden;
 }
+.pl-workspace {
+  margin-top: 3px;
+  color: var(--orca-muted-foreground);
+  font-size: 10.5px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pl-readonly {
+  border: 1px solid var(--orca-border);
+  border-radius: var(--orca-radius, 6px);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.pl-readonly-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.pl-readonly-key {
+  color: var(--orca-muted-foreground);
+  flex: 0 0 82px;
+  font-size: 10.5px;
+}
+.pl-readonly-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--orca-font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+}
 .pl-msg {
   margin-top: 6px;
   padding: 6px 8px;

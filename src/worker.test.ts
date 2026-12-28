@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import type { MockHost } from 'orca/testing'
 import type { ConfigInput, ConsoleLine, Snapshot } from './protocol.ts'
 import * as main from './worker.ts'
 import { readLinuxStartTime } from './process-manager.ts'
@@ -430,85 +431,254 @@ test('reconciles a verified orphan pid on startup and leaves an unverifiable one
   }
 })
 
-test('scans and imports .vscode launch.json/tasks.json, detects changes and conflicts', async () => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-vscode-'))
-  fs.mkdirSync(path.join(workspace, '.vscode'), { recursive: true })
-  const launchPath = path.join(workspace, '.vscode', 'launch.json')
-  const tasksPath = path.join(workspace, '.vscode', 'tasks.json')
-  const v1 = `{
-    // commento
-    "version": "0.2.0",
-    "configurations": [
-      { "name": "App", "type": "node", "request": "launch", "program": "\${workspaceFolder}/app.js", "args": ["--port", "3000"] },
-      { "name": "Attach", "type": "node", "request": "attach" }
-    ],
-  }`
-  fs.writeFileSync(launchPath, v1)
-  fs.writeFileSync(
-    tasksPath,
-    JSON.stringify({ version: '2.0.0', tasks: [{ label: 'build', type: 'shell', command: 'echo', args: ['build'] }] })
+function mockWorkspace(
+  host: MockHost,
+  workspaces: { id: string; name: string; path: string }[],
+  focusedId: string | null
+): void {
+  host.respond('workspace.list', {
+    workspaces: workspaces.map((ws) => ({
+      id: ws.id,
+      kind: 'worktree',
+      name: ws.name,
+      project: null,
+      projectId: null,
+      path: ws.path,
+      branch: null,
+      hostId: 'local'
+    })),
+    truncated: false
+  })
+  host.respond(
+    'workspace.readContext',
+    focusedId ? { workspaceId: focusedId, branch: '', displayName: '', terminals: [] } : null
   )
-  const host = mockHost({ settings: { confirmStop: false } })
-  const worker = await mountWorker(main, { host })
-  try {
-    const preview = await worker.request('vscode.scan', { workspacePath: workspace })
-    assert.equal(preview.ok, true, preview.error)
-    const app = preview.entries.find((entry) => entry.name === 'App')
-    assert.ok(app)
-    assert.equal(app.status, 'new')
-    assert.equal(app.input?.cwd, workspace)
-    assert.equal(preview.entries.find((entry) => entry.name === 'Attach')?.status, 'unsupported')
-    const build = preview.entries.find((entry) => entry.name === 'build')
-    assert.ok(build)
-    assert.equal(build.status, 'new')
+}
 
-    const imported = await worker.request('vscode.import', { workspacePath: workspace, keys: [app.key, build.key] })
-    assert.equal(imported.ok, true)
-    assert.equal(imported.imported, 2)
-    const snap1: Snapshot = await worker.request('launcher.snapshot')
-    assert.equal(snap1.configs.length, 2)
-    const savedApp = snap1.configs.find((config) => config.name === 'App')
-    assert.deepEqual(savedApp?.source, { file: 'launch.json', name: 'App' })
-
-    const preview2 = await worker.request('vscode.scan', { workspacePath: workspace })
-    assert.equal(preview2.entries.find((entry) => entry.name === 'App')?.status, 'exists')
-    assert.equal(preview2.entries.find((entry) => entry.name === 'build')?.status, 'exists')
-
-    const v2 = JSON.stringify({
+test('lists live .vscode configs for the focused workspace, applies overrides and hides manual configs elsewhere', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-ws1-'))
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-ws2-'))
+  fs.mkdirSync(path.join(workspace, '.vscode'), { recursive: true })
+  fs.mkdirSync(path.join(workspace, 'sub'), { recursive: true })
+  fs.writeFileSync(path.join(workspace, '.env'), 'FROM_FILE=first\n')
+  const launchPath = path.join(workspace, '.vscode', 'launch.json')
+  const script = 'console.log("cwd=" + process.cwd() + ";file=" + process.env.FROM_FILE + ";json=" + process.env.FROM_JSON + ";override=" + (process.env.FROM_OVERRIDE || "") + ";extra=" + (process.env.EXTRA || ""))'
+  const launchFor = (extraArg: string): string =>
+    JSON.stringify({
+      version: '0.2.0',
       configurations: [
-        { name: 'App', type: 'node', request: 'launch', program: '${workspaceFolder}/app.js', args: ['--port', '4000'] },
-        { name: 'New one', type: 'npm', request: 'launch', command: 'run', scriptName: 'test' }
+        {
+          name: 'App',
+          type: 'node',
+          request: 'launch',
+          runtimeExecutable: process.execPath,
+          runtimeArgs: ['-e', script],
+          args: extraArg ? ['--extra', extraArg] : [],
+          cwd: '${workspaceFolder}/sub',
+          envFile: '${workspaceFolder}/.env',
+          env: { FROM_JSON: 'json-value' }
+        }
       ]
     })
-    fs.writeFileSync(launchPath, v2)
-    const manual = await worker.request(
-      'config.save',
-      configInput({ name: 'New one', command: 'echo', args: ['manual'] })
+  fs.writeFileSync(launchPath, launchFor(''))
+  const host = mockHost({ settings: { confirmStop: false, stopGraceMs: 400 } })
+  mockWorkspace(
+    host,
+    [
+      { id: 'w1', name: 'Proj', path: workspace },
+      { id: 'w2', name: 'Empty', path: other }
+    ],
+    'w1'
+  )
+  const worker = await mountWorker(main, { host })
+  try {
+    const snap1: Snapshot = await worker.request('launcher.snapshot')
+    assert.equal(snap1.activeWorkspace?.path, workspace)
+    assert.equal(snap1.configs.length, 1)
+    const app = snap1.configs[0]!
+    assert.equal(app.origin, 'vscode')
+    assert.equal(app.name, 'App')
+    assert.equal(app.cwd, path.join(workspace, 'sub'))
+    assert.deepEqual(app.source, { file: 'launch.json', name: 'App' })
+    assert.deepEqual(app.sourceEnvNames, ['FROM_JSON'])
+    assert.deepEqual(app.envFiles, [path.join(workspace, '.env')])
+    assert.deepEqual(app.overrideEnv, [])
+    assert.equal(JSON.stringify(host.data().storage.configs ?? {}).includes('FROM_JSON'), false)
+
+    const runAndRead = async (): Promise<string> => {
+      const started = await worker.request('launcher.start', { configId: app.id })
+      assert.equal(started.ok, true, started.error?.message)
+      await waitFor('workspace run finished', async () => {
+        const snap: Snapshot = await worker.request('launcher.snapshot')
+        return snap.consoles.find((c) => c.consoleId === started.consoleId)?.active === false
+      })
+      const read = await readConsole(worker, started.consoleId!)
+      return fullText(read.lines)
+    }
+    const first = await runAndRead()
+    assert.ok(first.includes(`cwd=${path.join(workspace, 'sub')}`))
+    assert.ok(first.includes('file=first'))
+    assert.ok(first.includes('json=json-value'))
+
+    fs.writeFileSync(path.join(workspace, '.env'), 'FROM_FILE=second\n')
+    const second = await runAndRead()
+    assert.ok(second.includes('file=second'))
+
+    const override = await worker.request('config.overrides', {
+      id: app.id,
+      env: [
+        { name: 'FROM_JSON', secret: false, value: 'ov-json' },
+        { name: 'FROM_OVERRIDE', secret: true, value: 'secret-override-123' }
+      ]
+    })
+    assert.equal(override.ok, true, JSON.stringify(override.errors))
+    assert.deepEqual(
+      override.config?.overrideEnv.map((entry) => [entry.name, entry.secret, entry.value, entry.hasValue]),
+      [
+        ['FROM_JSON', false, 'ov-json', false],
+        ['FROM_OVERRIDE', true, '', true]
+      ]
     )
-    assert.equal(manual.ok, true)
-    const preview3 = await worker.request('vscode.scan', { workspacePath: workspace })
-    const changed = preview3.entries.find((entry) => entry.name === 'App')
-    assert.equal(changed?.status, 'changed')
-    assert.equal(changed?.existingId, savedApp?.id)
-    assert.equal(preview3.entries.find((entry) => entry.name === 'New one')?.status, 'conflict')
+    const third = await runAndRead()
+    assert.ok(third.includes('json=ov-json'))
+    assert.ok(third.includes('override=••••'))
+    assert.equal(third.includes('secret-override-123'), false)
 
-    const skip = await worker.request('vscode.import', { workspacePath: workspace, keys: [changed!.key], updateExisting: false })
-    assert.equal(skip.updated, 0)
-    assert.equal(skip.skipped, 1)
-    const apply = await worker.request('vscode.import', { workspacePath: workspace, keys: [changed!.key], updateExisting: true })
-    assert.equal(apply.updated, 1)
+    fs.writeFileSync(launchPath, launchFor('two'))
     const snap2: Snapshot = await worker.request('launcher.snapshot')
-    assert.deepEqual(snap2.configs.find((config) => config.id === savedApp?.id)?.args, [
-      path.join(workspace, 'app.js'),
-      '--port',
-      '4000'
-    ])
+    const updated = snap2.configs.find((config) => config.name === 'App')
+    assert.deepEqual(updated?.args?.slice(-2), ['--extra', 'two'])
+    const fourth = await runAndRead()
+    assert.ok(fourth.includes('extra='))
 
-    const missing = await worker.request('vscode.scan', { workspacePath: '/definitely/not/here' })
-    assert.equal(missing.ok, false)
+    mockWorkspace(
+      host,
+      [
+        { id: 'w1', name: 'Proj', path: workspace },
+        { id: 'w2', name: 'Empty', path: other }
+      ],
+      'w2'
+    )
+    await worker.emit('workspace.changed', {
+      context: { workspaceId: 'w2', branch: '', displayName: 'Empty', terminals: [] }
+    })
+    await waitFor('empty workspace snapshot', async () => {
+      const snap: Snapshot = await worker.request('launcher.snapshot')
+      return snap.activeWorkspace?.path === other && snap.configs.length === 0
+    })
+    const manual = await worker.request('config.save', configInput({ name: 'Manual W2', command: 'echo', args: ['ok'] }))
+    assert.equal(manual.ok, true)
+    assert.equal(manual.config?.workspacePath, other)
+    const snap3: Snapshot = await worker.request('launcher.snapshot')
+    assert.deepEqual(snap3.configs.map((config) => config.name), ['Manual W2'])
+    assert.equal(snap3.configs[0]?.origin, 'manual')
+
+    mockWorkspace(
+      host,
+      [
+        { id: 'w1', name: 'Proj', path: workspace },
+        { id: 'w2', name: 'Empty', path: other }
+      ],
+      'w1'
+    )
+    await worker.emit('workspace.changed', {
+      context: { workspaceId: 'w1', branch: '', displayName: 'Proj', terminals: [] }
+    })
+    await waitFor('back to project workspace', async () => {
+      const snap: Snapshot = await worker.request('launcher.snapshot')
+      return snap.activeWorkspace?.path === workspace && snap.configs.length === 1 && snap.configs[0]?.origin === 'vscode'
+    })
   } finally {
     await worker.deactivate()
     fs.rmSync(workspace, { recursive: true, force: true })
+    fs.rmSync(other, { recursive: true, force: true })
+  }
+})
+
+test('picks the workspace .venv python when a debugpy entry does not declare an interpreter', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-venv-'))
+  fs.mkdirSync(path.join(workspace, '.vscode'), { recursive: true })
+  fs.mkdirSync(path.join(workspace, '.venv', 'bin'), { recursive: true })
+  const fakePython = path.join(workspace, '.venv', 'bin', 'python')
+  fs.writeFileSync(fakePython, '#!/bin/sh\n')
+  fs.writeFileSync(
+    path.join(workspace, '.vscode', 'launch.json'),
+    JSON.stringify({
+      configurations: [
+        { name: 'Py default', type: 'debugpy', request: 'launch', module: 'uvicorn', args: ['app:app'] },
+        { name: 'Py explicit', type: 'debugpy', request: 'launch', python: '/opt/py/bin/python3', program: 'x.py' }
+      ]
+    })
+  )
+  const host = mockHost()
+  mockWorkspace(host, [{ id: 'w1', name: 'Proj', path: workspace }], 'w1')
+  const worker = await mountWorker(main, { host })
+  try {
+    const snap: Snapshot = await worker.request('launcher.snapshot')
+    assert.equal(snap.configs.find((config) => config.name === 'Py default')?.command, fakePython)
+    assert.equal(snap.configs.find((config) => config.name === 'Py explicit')?.command, '/opt/py/bin/python3')
+  } finally {
+    await worker.deactivate()
+    fs.rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('drops legacy imported snapshots on load and keeps manual global configs', async () => {
+  const host = mockHost({
+    storage: {
+      configs: {
+        version: 1,
+        configs: [
+          {
+            id: 'manual-1',
+            name: 'Global manual',
+            description: '',
+            group: '',
+            command: 'echo',
+            args: ['hi'],
+            cwd: '',
+            env: [],
+            envFiles: [],
+            mode: 'direct',
+            allowMultiple: false,
+            autoRestart: { mode: 'never', delayMs: 1000, maxRestarts: 5 },
+            enabled: true,
+            createdAt: 1,
+            updatedAt: 1
+          },
+          {
+            id: 'legacy-1',
+            name: 'Legacy imported',
+            description: 'Importato',
+            group: 'VS Code',
+            command: 'node',
+            args: ['a.js'],
+            cwd: '/tmp',
+            env: [{ name: 'SECRET_KEY', secret: false, value: 'plain-old-secret' }],
+            envFiles: [],
+            mode: 'direct',
+            allowMultiple: false,
+            autoRestart: { mode: 'never', delayMs: 1000, maxRestarts: 5 },
+            enabled: true,
+            createdAt: 1,
+            updatedAt: 1,
+            source: { file: 'launch.json', name: 'Legacy imported' }
+          }
+        ]
+      }
+    }
+  })
+  mockWorkspace(host, [], null)
+  const worker = await mountWorker(main, { host })
+  try {
+    const snap: Snapshot = await worker.request('launcher.snapshot')
+    assert.deepEqual(snap.configs.map((config) => config.name), ['Global manual'])
+    assert.equal(snap.activeWorkspace, null)
+    const stored = JSON.stringify(host.data().storage.configs)
+    assert.equal(stored.includes('Legacy imported'), false)
+    assert.equal(stored.includes('plain-old-secret'), false)
+  } finally {
+    await worker.deactivate()
   }
 })
 

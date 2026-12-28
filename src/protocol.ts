@@ -13,7 +13,7 @@ export interface AutoRestartConfig {
   maxRestarts: number
 }
 
-/** Where an imported configuration came from in a `.vscode` folder. */
+/** Where a VS Code configuration came from in a `.vscode` folder. */
 export interface ConfigSource {
   file: 'launch.json' | 'tasks.json'
   name: string
@@ -35,9 +35,18 @@ export interface ConfigDTO {
   command: string
   args: string[]
   cwd: string
+  /** Manual configurations: saved env entries. VS Code configurations: empty (see overrideEnv). */
   env: EnvEntryDTO[]
   /** Dotenv files read at every launch (absolute, or relative to the working directory). */
   envFiles: string[]
+  /** `vscode` entries come live from `.vscode/launch.json`/`tasks.json`; `manual` are saved here. */
+  origin: 'manual' | 'vscode'
+  /** Workspace path the configuration belongs to; null = visible in every workspace. */
+  workspacePath: string | null
+  /** VS Code configurations: names of the variables declared in the JSON (read-only). */
+  sourceEnvNames: string[]
+  /** VS Code configurations: saved override rows layered over the JSON variables. */
+  overrideEnv: EnvEntryDTO[]
   mode: ExecMode
   allowMultiple: boolean
   autoRestart: AutoRestartConfig
@@ -63,7 +72,7 @@ export interface ConfigInput {
   allowMultiple: boolean
   autoRestart: AutoRestartConfig
   enabled: boolean
-  source?: ConfigSource
+  workspacePath?: string
 }
 
 export interface GroupDTO {
@@ -114,11 +123,18 @@ export interface EffectiveSettings {
   aiApiKeyEnv: string
 }
 
+export interface ActiveWorkspace {
+  id: string | null
+  name: string
+  path: string
+}
+
 export interface Snapshot {
   configs: ConfigDTO[]
   groups: GroupDTO[]
   consoles: ConsoleMeta[]
   settings: EffectiveSettings
+  activeWorkspace: ActiveWorkspace | null
   revision: number
 }
 
@@ -147,7 +163,7 @@ export interface StartResult extends OpResult {
   consoleId?: string
 }
 
-// ---------- VS Code import ----------
+// ---------- VS Code workspace files ----------
 
 export interface WorkspaceChoice {
   id: string | null
@@ -160,38 +176,6 @@ export interface WorkspaceChoice {
 export interface WorkspaceListResult {
   ok: boolean
   workspaces: WorkspaceChoice[]
-  error?: string
-}
-
-export type ImportEntryStatus = 'new' | 'exists' | 'changed' | 'conflict' | 'unsupported'
-
-export interface ImportEntry {
-  key: string
-  file: 'launch.json' | 'tasks.json'
-  name: string
-  status: ImportEntryStatus
-  reason?: string
-  warnings: string[]
-  errors: FieldError[]
-  input?: ConfigInput
-  existingId?: string | null
-  commandPreview?: string
-}
-
-export interface ImportPreview {
-  ok: boolean
-  workspacePath: string
-  entries: ImportEntry[]
-  notes: string[]
-  error?: string
-}
-
-export interface ImportResult {
-  ok: boolean
-  imported: number
-  updated: number
-  skipped: number
-  errors: FieldError[]
   error?: string
 }
 
@@ -256,6 +240,10 @@ declare module 'orca' {
     'config.save': { input: ConfigInput; output: ConfigSaveResult }
     'config.delete': { input: { id: string }; output: OpResult }
     'config.duplicate': { input: { id: string }; output: ConfigSaveResult }
+    'config.overrides': {
+      input: { id: string; env: { name: string; secret: boolean; value: string | null }[] }
+      output: ConfigSaveResult
+    }
     'launcher.start': { input: { configId: string }; output: StartResult }
     'launcher.stop': { input: { configId?: string; runId?: string }; output: OpResult }
     'launcher.restart': { input: { configId: string }; output: OpResult }
@@ -266,11 +254,6 @@ declare module 'orca' {
     'console.clear': { input: { consoleId: string }; output: OpResult }
     'console.close': { input: { consoleId: string }; output: OpResult }
     'workspaces.list': { input: Record<string, never>; output: WorkspaceListResult }
-    'vscode.scan': { input: { workspacePath: string }; output: ImportPreview }
-    'vscode.import': {
-      input: { workspacePath: string; keys: string[]; updateExisting?: boolean }
-      output: ImportResult
-    }
     'ai.status': { input: Record<string, never>; output: AiStatus }
     'ai.context': { input: { workspacePath: string }; output: AiContextResult }
     'ai.suggest': { input: { workspacePath: string }; output: AiSuggestResult }

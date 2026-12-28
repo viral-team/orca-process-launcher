@@ -6,7 +6,6 @@ import type {
   AutoRestartConfig,
   AutoRestartMode,
   ConfigInput,
-  ConfigSource,
   EffectiveSettings,
   ExecMode,
   FieldError,
@@ -54,7 +53,8 @@ export interface StoredConfig {
   enabled: boolean
   createdAt: number
   updatedAt: number
-  source?: ConfigSource
+  /** Workspace path the configuration is scoped to; absent = visible in every workspace. */
+  workspacePath?: string
 }
 
 export interface NormalizedEnv {
@@ -76,6 +76,7 @@ export interface NormalizedConfigInput {
   allowMultiple: boolean
   autoRestart: AutoRestartConfig
   enabled: boolean
+  workspacePath?: string
 }
 
 export const DEFAULT_SETTINGS: EffectiveSettings = {
@@ -131,16 +132,6 @@ export function parseSettings(raw: unknown): EffectiveSettings {
     aiModel: text('aiModel', DEFAULT_SETTINGS.aiModel, MAX_AI_MODEL),
     aiApiKeyEnv: text('aiApiKeyEnv', DEFAULT_SETTINGS.aiApiKeyEnv, MAX_AI_KEY_ENV)
   }
-}
-
-/** Accepts a `{ file, name }` source marker for imported configurations. */
-export function normalizeSource(raw: unknown): ConfigSource | undefined {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
-  const rec = raw as Record<string, unknown>
-  const file = rec.file === 'launch.json' || rec.file === 'tasks.json' ? rec.file : null
-  const name = typeof rec.name === 'string' ? rec.name.trim() : ''
-  if (!file || name.length === 0 || name.length > MAX_NAME) return undefined
-  return { file, name }
 }
 
 /** Replaces `${env:NAME}` with the current value of NAME (empty string when unset) and records
@@ -409,13 +400,42 @@ export function validateConfigInput(
     }
   }
 
+  let workspacePath: string | undefined
+  if (raw.workspacePath !== undefined && raw.workspacePath !== null) {
+    if (typeof raw.workspacePath !== 'string') {
+      fail('workspacePath', 'Percorso del workspace non valido')
+    } else {
+      const trimmed = raw.workspacePath.trim()
+      if (trimmed.length > 0) {
+        if (trimmed.length > MAX_CWD) fail('workspacePath', `Il percorso del workspace supera ${MAX_CWD} caratteri`)
+        else if (/[\r\n\0]/.test(trimmed)) fail('workspacePath', 'Il percorso del workspace contiene newline o NUL')
+        else if (!path.isAbsolute(trimmed)) fail('workspacePath', 'Il percorso del workspace deve essere assoluto')
+        else workspacePath = trimmed
+      }
+    }
+  }
+
   const allowMultiple = raw.allowMultiple === true
   const enabled = raw.enabled !== false
 
   if (errors.length > 0) return { errors }
   return {
     errors,
-    normalized: { name, description, group, command, args, cwd, env, envFiles, mode, allowMultiple, autoRestart, enabled }
+    normalized: {
+      name,
+      description,
+      group,
+      command,
+      args,
+      cwd,
+      env,
+      envFiles,
+      mode,
+      allowMultiple,
+      autoRestart,
+      enabled,
+      ...(workspacePath ? { workspacePath } : {})
+    }
   }
 }
 

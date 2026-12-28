@@ -3,7 +3,7 @@
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import type { StoredConsoleTail } from './console-manager.ts'
 import type { AutoRestartMode, ConsoleLine, LineKind, RunState } from './protocol.ts'
-import { ENV_NAME_RE, MAX_ENV_FILE_PATH, MAX_ENV_FILES, clampInt, errorMessage, isRunState, normalizeSource } from './model.ts'
+import { ENV_NAME_RE, MAX_ENV_FILE_PATH, MAX_ENV_FILES, clampInt, errorMessage, isRunState } from './model.ts'
 import type { StoredConfig, StoredEnv } from './model.ts'
 
 export const STORAGE_KEYS = {
@@ -11,6 +11,7 @@ export const STORAGE_KEYS = {
   history: 'history',
   runtime: 'runtime',
   consoles: 'consoles',
+  overrides: 'overrides',
   ui: 'ui'
 } as const
 
@@ -55,7 +56,7 @@ function optNum(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-function sanitizeStoredEnv(raw: unknown): StoredEnv | null {
+export function sanitizeStoredEnv(raw: unknown): StoredEnv | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const entry = raw as Record<string, unknown>
   const name = str(entry.name)
@@ -71,6 +72,8 @@ function sanitizeStoredConfig(raw: unknown): StoredConfig | null {
   const name = str(rec.name)
   const command = str(rec.command)
   if (!id || !name || !command) return null
+  // Legacy imported copies (v0.2.x) are dropped: VS Code entries now come live from launch.json.
+  if (typeof rec.source === 'object' && rec.source !== null && !Array.isArray(rec.source)) return null
   const args = Array.isArray(rec.args) ? rec.args.filter((item): item is string => typeof item === 'string') : []
   const envFiles = Array.isArray(rec.envFiles)
     ? rec.envFiles
@@ -90,10 +93,9 @@ function sanitizeStoredConfig(raw: unknown): StoredConfig | null {
     : {}
   const arMode: AutoRestartMode =
     ar.mode === 'always' || ar.mode === 'on-failure' || ar.mode === 'never' ? ar.mode : 'never'
-  const source = normalizeSource(rec.source)
+  const workspacePath = str(rec.workspacePath).trim()
   return {
     id,
-    ...(source ? { source } : {}),
     name,
     description: str(rec.description),
     group: str(rec.group),
@@ -111,7 +113,8 @@ function sanitizeStoredConfig(raw: unknown): StoredConfig | null {
     },
     enabled: rec.enabled !== false,
     createdAt: num(rec.createdAt, 0),
-    updatedAt: num(rec.updatedAt, 0)
+    updatedAt: num(rec.updatedAt, 0),
+    ...(workspacePath ? { workspacePath } : {})
   }
 }
 
@@ -121,11 +124,56 @@ export async function loadStoredConfigs(storage: PluginStorage): Promise<StoredC
   const rec = raw as Record<string, unknown>
   if (!Array.isArray(rec.configs)) return []
   const out: StoredConfig[] = []
+  let dropped = 0
   for (const item of rec.configs) {
     const parsed = sanitizeStoredConfig(item)
     if (parsed) out.push(parsed)
+    else dropped += 1
+  }
+  if (dropped > 0) {
+    // Rewrite the store so legacy snapshots (which could contain copied env values) are erased.
+    await storage.set(STORAGE_KEYS.configs, { version: 1, configs: out } as unknown as JsonValue)
   }
   return out.slice(0, 200)
+}
+
+export interface StoredOverride {
+  id: string
+  env: StoredEnv[]
+}
+
+function sanitizeOverrides(raw: unknown): StoredOverride[] {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return []
+  const rec = raw as Record<string, unknown>
+  if (!Array.isArray(rec.entries)) return []
+  const out: StoredOverride[] = []
+  for (const item of rec.entries) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const entry = item as Record<string, unknown>
+    const id = str(entry.id)
+    if (!id) continue
+    const env: StoredEnv[] = []
+    if (Array.isArray(entry.env)) {
+      for (const rawEnv of entry.env) {
+        const parsed = sanitizeStoredEnv(rawEnv)
+        if (parsed) env.push(parsed)
+      }
+    }
+    if (env.length > 0) out.push({ id, env })
+  }
+  return out.slice(0, 500)
+}
+
+export async function loadOverrides(storage: PluginStorage): Promise<StoredOverride[]> {
+  const raw = await storage.get(STORAGE_KEYS.overrides)
+  return sanitizeOverrides(raw)
+}
+
+export async function saveOverrides(storage: PluginStorage, overrides: readonly StoredOverride[]): Promise<void> {
+  await storage.set(STORAGE_KEYS.overrides, {
+    version: 1,
+    entries: overrides.slice(0, 500)
+  } as unknown as JsonValue)
 }
 
 export async function saveStoredConfigs(storage: PluginStorage, configs: readonly StoredConfig[]): Promise<void> {

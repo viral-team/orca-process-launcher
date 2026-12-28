@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { ConfigDTO, ConfigInput, ConfigSaveResult, EnvEntryDTO, GroupDTO, OpResult } from './protocol.ts'
 import type { NormalizedConfigInput, StoredConfig, StoredEnv } from './model.ts'
-import { MAX_CONFIGS, errorMessage, normalizeSource, secretKey, validateConfigInput } from './model.ts'
+import { MAX_CONFIGS, errorMessage, secretKey, validateConfigInput } from './model.ts'
 import type { PluginStorage } from './persistence.ts'
 import { loadStoredConfigs, saveStoredConfigs } from './persistence.ts'
 
@@ -84,13 +84,16 @@ export class ConfigurationManager {
       cwd: config.cwd,
       env,
       envFiles: [...config.envFiles],
+      origin: 'manual',
+      workspacePath: config.workspacePath ?? null,
+      sourceEnvNames: [],
+      overrideEnv: [],
       mode: config.mode,
       allowMultiple: config.allowMultiple,
       autoRestart: { ...config.autoRestart },
       enabled: config.enabled,
       createdAt: config.createdAt,
-      updatedAt: config.updatedAt,
-      ...(config.source ? { source: { ...config.source } } : {})
+      updatedAt: config.updatedAt
     }
   }
 
@@ -161,10 +164,8 @@ export class ConfigurationManager {
       secret: entry.secret,
       value: entry.secret ? '' : (entry.value ?? '')
     }))
-    const source = normalizeSource(record.source) ?? existing?.source
     const saved: StoredConfig = {
       id,
-      ...(source ? { source } : {}),
       name: norm.name,
       description: norm.description,
       group: norm.group,
@@ -178,7 +179,10 @@ export class ConfigurationManager {
       autoRestart: norm.autoRestart,
       enabled: norm.enabled,
       createdAt: existing?.createdAt ?? now,
-      updatedAt: now
+      updatedAt: now,
+      ...(existing?.workspacePath || norm.workspacePath
+        ? { workspacePath: existing?.workspacePath ?? norm.workspacePath }
+        : {})
     }
     const nextConfigs = existing
       ? this.configs.map((config) => (config.id === id ? saved : config))
@@ -256,9 +260,8 @@ export class ConfigurationManager {
         }
       }
     }
-    const { source: _origin, ...base } = source
     const copy: StoredConfig = {
-      ...base,
+      ...source,
       id: newId,
       name: uniqueCopyName(source.name, this.configs),
       env,

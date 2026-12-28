@@ -1,10 +1,9 @@
-// VS Code importer: parses `.vscode/launch.json` and `.vscode/tasks.json` (JSONC), maps the
-// supported configurations/tasks to Process Launcher configurations and builds an import plan
-// that avoids duplicates. Pure functions: filesystem access is injected by the worker.
+// VS Code mapping: parses `.vscode/launch.json` and `.vscode/tasks.json` (JSONC) and maps the
+// supported configurations/tasks to Process Launcher configurations that run as plain processes.
+// Pure functions: filesystem access is injected by the caller.
 import path from 'node:path'
-import type { ConfigInput, ConfigSource, ImportEntry, ImportEntryStatus } from './protocol.ts'
-import type { StoredConfig } from './model.ts'
-import { MAX_DESCRIPTION, MAX_NAME, buildShellLine, validateConfigInput } from './model.ts'
+import type { ConfigInput, ConfigSource } from './protocol.ts'
+import { MAX_DESCRIPTION, MAX_NAME } from './model.ts'
 
 export interface JsoncError {
   message: string
@@ -17,19 +16,6 @@ export type JsoncResult = { ok: true; value: unknown } | { ok: false; error: Jso
 export interface ImportVarContext {
   workspaceFolder: string
   platform: NodeJS.Platform
-}
-
-export interface ImportPlanInput extends ImportVarContext {
-  launchText: string | null
-  tasksText: string | null
-  existing: readonly StoredConfig[]
-  homeDir: string
-  readEnvFile?: (absolutePath: string) => string | null
-}
-
-export interface ImportPlan {
-  entries: ImportEntry[]
-  notes: string[]
 }
 
 type Raw = Record<string, unknown>
@@ -288,7 +274,7 @@ function asArgs(value: unknown): string[] | null {
   return out
 }
 
-interface MappedEntry {
+export interface WorkspaceEntry {
   key: string
   file: 'launch.json' | 'tasks.json'
   name: string
@@ -296,6 +282,8 @@ interface MappedEntry {
   input?: ConfigInput
   warnings: string[]
   reason?: string
+  /** Debugpy/python entry without an explicit interpreter: a local .venv may be picked. */
+  usesDefaultPython?: boolean
 }
 
 function makeInput(partial: {
@@ -431,7 +419,7 @@ function mapLaunchConfig(
   index: number,
   ctx: ImportVarContext,
   readEnvFile: (absolutePath: string) => string | null
-): MappedEntry {
+): WorkspaceEntry {
   const warnings: string[] = []
   const unsupported: string[] = []
   const rawName = asString(rec.name).trim()
@@ -455,7 +443,7 @@ function mapLaunchConfig(
     sourceName: rawName || `launch #${index + 1}`,
     warnings
   }
-  const fail = (reason: string): MappedEntry => ({ ...base, warnings, reason })
+  const fail = (reason: string): WorkspaceEntry => ({ ...base, warnings, reason })
   if (rawName.length === 0) return fail('name mancante nella configurazione')
   const request = asString(rec.request).toLowerCase()
   if (request === 'attach') return fail('request "attach": connessione a un processo esistente non supportata')
@@ -470,6 +458,7 @@ function mapLaunchConfig(
   const cwdTextRaw = asString(rec.cwd)
   const cwd = cwdTextRaw.trim().length > 0 ? toAbsoluteInWorkspace(withContext(cwdTextRaw.trim()), ctx.workspaceFolder) : ctx.workspaceFolder
 
+  let usesDefaultPython = false
   const pythonBinary = (): string => {
     const pythonPath = asString(rec.pythonPath).trim()
     let candidate = pythonPath
@@ -480,7 +469,11 @@ function mapLaunchConfig(
         candidate = pythonField[0].trim()
       }
     }
-    return candidate.length > 0 ? withContext(candidate) : 'python'
+    if (candidate.length === 0) {
+      usesDefaultPython = true
+      return 'python'
+    }
+    return withContext(candidate)
   }
 
   let command = ''
@@ -571,6 +564,7 @@ function mapLaunchConfig(
   const source: ConfigSource = { file: 'launch.json', name: rawName }
   return {
     ...base,
+    ...(usesDefaultPython ? { usesDefaultPython: true } : {}),
     input: makeInput({
       name: rawName,
       description: `Importato da .vscode/launch.json (tipo ${type}${debuggerBypassed ? ', debugger aggirato' : ''})`,
@@ -602,7 +596,7 @@ function mapTask(
   index: number,
   ctx: ImportVarContext,
   readEnvFile: (absolutePath: string) => string | null
-): MappedEntry {
+): WorkspaceEntry {
   const rec = applyOsOverride(raw, ctx.platform)
   const warnings: string[] = []
   const unsupported: string[] = []
@@ -614,7 +608,7 @@ function mapTask(
     sourceName: rawLabel || `task #${index + 1}`,
     warnings
   }
-  const fail = (reason: string): MappedEntry => ({ ...base, warnings, reason })
+  const fail = (reason: string): WorkspaceEntry => ({ ...base, warnings, reason })
   if (rawLabel.length === 0) return fail('label mancante nel task')
   const withContext = (value: string): string => {
     const resolved = resolveImportVars(value, ctx)
@@ -692,7 +686,7 @@ function mappedEntriesFor(
   ctx: ImportVarContext,
   readEnvFile: (absolutePath: string) => string | null,
   notes: string[]
-): MappedEntry[] {
+): WorkspaceEntry[] {
   if (text === null) return []
   const parsed = parseJsonc(text)
   if (!parsed.ok) {
@@ -766,122 +760,27 @@ function mappedEntriesFor(
   })
 }
 
-function comparableInput(input: ConfigInput): string {
-  return JSON.stringify({
-    name: input.name,
-    description: input.description,
-    group: input.group,
-    command: input.command,
-    args: input.args,
-    cwd: input.cwd,
-    env: input.env.map((entry) => [entry.name, entry.secret === true, entry.value ?? '']),
-    envFiles: input.envFiles ?? [],
-    mode: input.mode,
-    allowMultiple: input.allowMultiple === true,
-    autoRestart: input.autoRestart,
-    enabled: input.enabled !== false
-  })
+export interface WorkspaceScanInput extends ImportVarContext {
+  launchText: string | null
+  tasksText: string | null
+  /** Used only to detect missing envFile paths (a warning); contents are read at launch time. */
+  readEnvFile?: (absolutePath: string) => string | null
 }
 
-function comparableStored(config: StoredConfig): string {
-  return JSON.stringify({
-    name: config.name,
-    description: config.description,
-    group: config.group,
-    command: config.command,
-    args: config.args,
-    cwd: config.cwd,
-    env: config.env.map((entry) => [entry.name, entry.secret, entry.value]),
-    envFiles: config.envFiles,
-    mode: config.mode,
-    allowMultiple: config.allowMultiple,
-    autoRestart: config.autoRestart,
-    enabled: config.enabled
-  })
+export interface WorkspaceScanResult {
+  entries: WorkspaceEntry[]
+  notes: string[]
 }
 
-function planEntry(mapped: MappedEntry, input: ImportPlanInput): ImportEntry {
-  if (!mapped.input) {
-    return {
-      key: mapped.key,
-      file: mapped.file,
-      name: mapped.name,
-      status: 'unsupported',
-      reason: mapped.reason ?? 'configurazione non supportata',
-      warnings: mapped.warnings,
-      errors: []
-    }
-  }
-  const candidate = mapped.input
-  const sourceMatch = input.existing.find(
-    (config) =>
-      config.source && config.source.file === mapped.file && config.source.name === mapped.sourceName
-  )
-  const nameMatch = input.existing.find(
-    (config) => config.name.toLocaleLowerCase() === candidate.name.toLocaleLowerCase()
-  )
-  const commandPreview =
-    candidate.mode === 'shell'
-      ? buildShellLine(candidate.command, candidate.args, input.platform)
-      : [candidate.command, ...candidate.args].join(' ')
-  let status: ImportEntryStatus
-  let reason: string | undefined
-  let errors: ImportEntry['errors'] = []
-  if (sourceMatch) {
-    const validation = validateConfigInput(candidate, {
-      existing: input.existing,
-      selfId: sourceMatch.id,
-      homeDir: input.homeDir
-    })
-    if (validation.errors.length > 0 || !validation.normalized) {
-      status = 'unsupported'
-      errors = validation.errors
-      reason = validation.errors.map((e) => `${e.field === '_' ? '' : `${e.field}: `}${e.message}`).join('; ')
-    } else {
-      status = comparableStored(sourceMatch) === comparableInput(candidate) ? 'exists' : 'changed'
-    }
-  } else if (nameMatch) {
-    status = 'conflict'
-    reason = `Nome già usato dalla configurazione esistente "${nameMatch.name}" (non importata da VS Code)`
-  } else {
-    const validation = validateConfigInput(candidate, { existing: input.existing, selfId: null, homeDir: input.homeDir })
-    if (validation.errors.length > 0 || !validation.normalized) {
-      status = 'unsupported'
-      errors = validation.errors
-      reason = validation.errors.map((e) => `${e.field === '_' ? '' : `${e.field}: `}${e.message}`).join('; ')
-    } else {
-      status = 'new'
-    }
-  }
-  return {
-    key: mapped.key,
-    file: mapped.file,
-    name: mapped.name,
-    status,
-    ...(reason ? { reason } : {}),
-    warnings: mapped.warnings,
-    errors,
-    input: candidate,
-    existingId: sourceMatch?.id ?? nameMatch?.id ?? null,
-    commandPreview
-  }
-}
-
-/** Builds the import preview: one entry per launch configuration/task with its status against
- *  the existing launcher configurations (`new`, `exists`, `changed`, `conflict`, `unsupported`). */
-export function buildImportPlan(input: ImportPlanInput): ImportPlan {
+/** Maps the `.vscode` files of one workspace into candidate configurations (supported entries
+ *  carry `input`; unsupported ones carry `reason`). */
+export function mapWorkspaceFiles(input: WorkspaceScanInput): WorkspaceScanResult {
   const notes: string[] = []
-  const readEnvFile =
-    input.readEnvFile ??
-    (() => null)
+  const readEnvFile = input.readEnvFile ?? (() => null)
   const ctx: ImportVarContext = { workspaceFolder: input.workspaceFolder, platform: input.platform }
-  if (input.launchText === null && input.tasksText === null) {
-    notes.push('Nessun file .vscode/launch.json o .vscode/tasks.json trovato in questa cartella')
-    return { entries: [], notes }
-  }
-  const mapped: MappedEntry[] = [
+  const entries: WorkspaceEntry[] = [
     ...mappedEntriesFor(input.launchText, 'launch.json', ctx, readEnvFile, notes),
     ...mappedEntriesFor(input.tasksText, 'tasks.json', ctx, readEnvFile, notes)
   ]
-  return { entries: mapped.map((entry) => planEntry(entry, input)), notes }
+  return { entries, notes }
 }
