@@ -1,8 +1,9 @@
 {
   "manifestVersion": 2,
   "id": "process-launcher",
+  "publisher": "viral-team",
   "name": "ORCA Process Launcher",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Launch, stop, restart and monitor local processes from a compact sidebar launcher with integrated console tabs.",
   "author": {
     "name": "viral-team",
