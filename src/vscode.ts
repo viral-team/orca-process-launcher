@@ -415,7 +415,25 @@ function toAbsoluteInWorkspace(value: string, workspaceFolder: string): string {
 }
 
 function debugFieldsWarning(rec: Raw, warnings: string[]): void {
-  const ignored = ['stopOnEntry', 'breakpoints', 'sourceMaps', 'skipFiles', 'outFiles', 'console', 'internalConsoleOptions']
+  const ignored = [
+    'stopOnEntry',
+    'breakpoints',
+    'sourceMaps',
+    'skipFiles',
+    'outFiles',
+    'console',
+    'internalConsoleOptions',
+    'justMyCode',
+    'django',
+    'gevent',
+    'pyramid',
+    'jinja',
+    'subProcess',
+    'redirectOutput',
+    'showReturnValue',
+    'purpose',
+    'pathMappings'
+  ]
   const present = ignored.filter((key) => rec[key] !== undefined)
   if (present.length > 0) {
     warnings.push(`Opzioni di debug ignorate (${present.join(', ')}): il processo viene solo avviato`)
@@ -479,6 +497,19 @@ function mapLaunchConfig(
   const cwdTextRaw = asString(rec.cwd)
   const cwd = cwdTextRaw.trim().length > 0 ? toAbsoluteInWorkspace(withContext(cwdTextRaw.trim()), ctx.workspaceFolder) : ctx.workspaceFolder
 
+  const pythonBinary = (): string => {
+    const pythonPath = asString(rec.pythonPath).trim()
+    let candidate = pythonPath
+    if (candidate.length === 0) {
+      const pythonField = rec.python
+      if (typeof pythonField === 'string') candidate = pythonField.trim()
+      else if (Array.isArray(pythonField) && pythonField.length > 0 && typeof pythonField[0] === 'string') {
+        candidate = pythonField[0].trim()
+      }
+    }
+    return candidate.length > 0 ? withContext(candidate) : 'python'
+  }
+
   let command = ''
   let args: string[] = []
 
@@ -502,16 +533,36 @@ function mapLaunchConfig(
     } else {
       return fail(`comando npm "${npmCommand}" non supportato`)
     }
-  } else if (type === 'python') {
-    const pythonPath = asString(rec.pythonPath).trim()
-    command = pythonPath.length > 0 ? withContext(pythonPath) : 'python'
+  } else if (type === 'python' || type === 'debugpy') {
+    // Debugpy/python debug configurations describe a normal Python process: run it directly.
+    command = pythonBinary()
     const moduleName = asString(rec.module).trim()
     const program = asString(rec.program).trim()
     const pyArgs = argsOf(rec.args, 'args')
     if (moduleName.length > 0) args = ['-m', withContext(moduleName), ...pyArgs]
     else if (program.length > 0) {
       args = [toAbsoluteInWorkspace(withContext(program), ctx.workspaceFolder), ...pyArgs]
-    } else return fail('configurazione python senza program né module')
+    } else return fail(`configurazione ${type} senza program né module: nessun processo avviabile`)
+  } else if (type === 'php' || type === 'phpdbg') {
+    const program = asString(rec.program).trim()
+    if (program.length === 0) return fail(`configurazione ${type} senza program`)
+    command = 'php'
+    args = [toAbsoluteInWorkspace(withContext(program), ctx.workspaceFolder), ...argsOf(rec.args, 'args')]
+  } else if (type === 'ruby' || type === 'rdbg') {
+    const program = asString(rec.program).trim()
+    if (program.length === 0) return fail(`configurazione ${type} senza program`)
+    command = 'ruby'
+    args = [toAbsoluteInWorkspace(withContext(program), ctx.workspaceFolder), ...argsOf(rec.args, 'args')]
+  } else if (type === 'perl' || type === 'perl5db') {
+    const program = asString(rec.program).trim()
+    if (program.length === 0) return fail(`configurazione ${type} senza program`)
+    command = 'perl'
+    args = [toAbsoluteInWorkspace(withContext(program), ctx.workspaceFolder), ...argsOf(rec.args, 'args')]
+  } else if (type === 'rust' || type === 'gdb') {
+    const program = asString(rec.program).trim()
+    if (program.length === 0) return fail(`configurazione ${type} senza program`)
+    command = toAbsoluteInWorkspace(withContext(program), ctx.workspaceFolder)
+    args = [...argsOf(rec.args, 'args')]
   } else if (type === 'go') {
     command = 'go'
     const program = asString(rec.program).trim()
@@ -522,9 +573,9 @@ function mapLaunchConfig(
     if (program.length === 0) return fail('configurazione .NET senza program')
     command = 'dotnet'
     args = [toAbsoluteInWorkspace(withContext(program), ctx.workspaceFolder), ...argsOf(rec.args, 'args')]
-  } else if (type === 'cppdbg' || type === 'lldb') {
+  } else if (type === 'cppdbg' || type === 'lldb' || type === 'swift') {
     const program = asString(rec.program).trim()
-    if (program.length === 0) return fail('configurazione C/C++ senza program')
+    if (program.length === 0) return fail(`configurazione ${type} senza program`)
     command = toAbsoluteInWorkspace(withContext(program), ctx.workspaceFolder)
     args = argsOf(rec.args, 'args')
   } else if (type === 'bash' || type === 'sh') {
@@ -532,19 +583,24 @@ function mapLaunchConfig(
     if (program.length === 0) return fail(`configurazione ${type} senza program`)
     command = type
     args = [toAbsoluteInWorkspace(withContext(program), ctx.workspaceFolder), ...argsOf(rec.args, 'args')]
+  } else if (['pwa-chrome', 'chrome', 'msedge', 'pwa-msedge', 'firefox', 'pwa-firefox', 'safari'].includes(type)) {
+    return fail(
+      `Tipo "${type}" non supportato: è un debugger del browser senza comando di avvio. Avvia il dev server (es. npm run dev) con una configurazione dedicata o con "Suggerisci con AI".`
+    )
   } else {
-    return fail(`Tipo "${type}" non supportato: il Process Launcher avvia processi, non sessioni di debug`)
+    return fail(`Tipo "${type}" non supportato: non descrive un processo avviabile (program/module/command)`)
   }
 
   if (unsupported.length > 0) {
     return fail(`Variabili non supportate: ${[...new Set(unsupported)].join(', ')}`)
   }
+  const debuggerBypassed = type !== 'npm' && type !== 'bash' && type !== 'sh'
   const source: ConfigSource = { file: 'launch.json', name: rawName }
   return {
     ...base,
     input: makeInput({
       name: rawName,
-      description: `Importato da .vscode/launch.json (tipo ${type})`,
+      description: `Importato da .vscode/launch.json (tipo ${type}${debuggerBypassed ? ', debugger aggirato' : ''})`,
       group: 'VS Code',
       command,
       args,

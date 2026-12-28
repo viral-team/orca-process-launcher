@@ -172,6 +172,72 @@ test('maps launch.json node, npm, python and reports unsupported entries', () =>
   fs.rmSync(workspace, { recursive: true, force: true })
 })
 
+test('maps debugger-backed launch configurations by running the process directly', () => {
+  const workspace = tempWorkspace()
+  const launchText = JSON.stringify({
+    configurations: [
+      {
+        name: 'Uvicorn debug',
+        type: 'debugpy',
+        request: 'launch',
+        module: 'uvicorn',
+        args: ['main:app', '--reload'],
+        justMyCode: true,
+        env: { PYTHONUNBUFFERED: '1' }
+      },
+      {
+        name: 'Debugpy program',
+        type: 'debugpy',
+        request: 'launch',
+        python: ['/opt/py/bin/python3'],
+        program: '${workspaceFolder}/manage.py',
+        args: ['runserver', '0.0.0.0:8000']
+      },
+      { name: 'PHP debug', type: 'phpdbg', request: 'launch', program: '${workspaceFolder}/index.php', args: ['--x'] },
+      { name: 'Rust debug', type: 'rust', request: 'launch', program: '${workspaceFolder}/target/debug/app', args: ['--serve'] },
+      { name: 'Ruby debug', type: 'rdbg', request: 'launch', program: '${workspaceFolder}/app.rb' },
+      { name: 'Attach debugpy', type: 'debugpy', request: 'attach', connect: { host: 'localhost', port: 5678 } }
+    ]
+  })
+  const plan = buildImportPlan({
+    workspaceFolder: workspace,
+    platform: 'linux',
+    launchText,
+    tasksText: null,
+    existing: [],
+    homeDir: os.homedir()
+  })
+  const byName = new Map(plan.entries.map((entry) => [entry.name, entry]))
+  const uvicorn = byName.get('Uvicorn debug')
+  assert.equal(uvicorn?.status, 'new')
+  assert.equal(uvicorn?.input?.command, 'python')
+  assert.deepEqual(uvicorn?.input?.args, ['-m', 'uvicorn', 'main:app', '--reload'])
+  assert.ok(uvicorn?.input?.description?.includes('debugger aggirato'))
+  assert.deepEqual(uvicorn?.input?.env, [{ name: 'PYTHONUNBUFFERED', secret: false, value: '1' }])
+  assert.ok(uvicorn?.warnings.some((warning) => warning.includes('justMyCode')))
+
+  const debugpy = byName.get('Debugpy program')
+  assert.equal(debugpy?.status, 'new')
+  assert.equal(debugpy?.input?.command, '/opt/py/bin/python3')
+  assert.deepEqual(debugpy?.input?.args, [path.join(workspace, 'manage.py'), 'runserver', '0.0.0.0:8000'])
+
+  const php = byName.get('PHP debug')
+  assert.equal(php?.input?.command, 'php')
+  assert.deepEqual(php?.input?.args, [path.join(workspace, 'index.php'), '--x'])
+
+  const rust = byName.get('Rust debug')
+  assert.equal(rust?.input?.command, path.join(workspace, 'target/debug/app'))
+  assert.deepEqual(rust?.input?.args, ['--serve'])
+
+  const ruby = byName.get('Ruby debug')
+  assert.equal(ruby?.input?.command, 'ruby')
+  assert.deepEqual(ruby?.input?.args, [path.join(workspace, 'app.rb')])
+
+  const attach = byName.get('Attach debugpy')
+  assert.equal(attach?.status, 'unsupported')
+  fs.rmSync(workspace, { recursive: true, force: true })
+})
+
 test('maps tasks.json process, shell, npm and applies platform overrides', () => {
   const workspace = tempWorkspace()
   const tasksText = `{

@@ -26,12 +26,15 @@ launch configurations.
   (paths, env names, commands); secret env values live only in Orca's encrypted secrets store,
   never reach the panel or configuration storage, and are masked in console output.
 - **VS Code import**: reads `.vscode/launch.json` and `.vscode/tasks.json` (JSONC) from a local
-  Orca workspace. Maps `node`/`pwa-node`/`node-terminal`, `npm`, `python`, `go`, `coreclr`/`dotnet`,
-  `cppdbg`/`lldb`, `bash`/`sh` launch configurations and `process`/`shell`/`npm` tasks (with
-  platform overrides); `attach` requests, browser debuggers and unsupported variables are reported,
-  not imported. `${workspaceFolder}` is resolved at import; `${env:NAME}` stays in the
-  configuration and is resolved at spawn time. Re-import shows new / present / changed / conflict
-  entries; imported configurations remember their source and are never executed on import.
+  Orca workspace. Debugger-backed launch configurations are imported as plain processes with the
+  debugger bypassed: `node`/`pwa-node`/`node-terminal`, `npm`, `python`/`debugpy`, `go`,
+  `coreclr`/`dotnet`, `cppdbg`/`lldb`/`swift`, `rust`/`gdb`, `php`/`phpdbg`, `ruby`/`rdbg`,
+  `perl`/`perl5db`, `bash`/`sh`; `process`/`shell`/`npm` tasks with platform overrides. For
+  example a `debugpy` configuration with `module: "uvicorn"` runs `python -m uvicorn …`.
+  `attach` requests, browser debuggers and unsupported variables are reported, not imported.
+  `${workspaceFolder}` is resolved at import; `${env:NAME}` stays in the configuration and is
+  resolved at spawn time. Re-import shows new / present / changed / conflict entries; imported
+  configurations remember their source and are never executed on import.
 - **AI suggestions** (optional, off until configured): an OpenAI-compatible Chat Completions
   endpoint (Ollama, LM Studio, OpenRouter, OpenAI, ...) proposes launch configurations from a
   bounded workspace context (file listing + `package.json`, `pyproject.toml`, `Cargo.toml`,
