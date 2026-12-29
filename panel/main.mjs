@@ -76,6 +76,10 @@ const els = {
   modalText: $('modal-text'),
   modalConfirm: $('modal-confirm'),
   modalCancel: $('modal-cancel'),
+  pickerLayer: $('picker-layer'),
+  pickerBackdrop: $('picker-backdrop'),
+  pickerClose: $('picker-close'),
+  pickerList: $('picker-list'),
   toast: $('toast')
 }
 
@@ -84,7 +88,12 @@ const state = {
   groups: [],
   consoles: [],
   activeWorkspace: null,
+  focusedWorkspace: null,
+  scopePinned: false,
+  projects: [],
   settings: { ...DEFAULT_SETTINGS },
+  pickerOpen: false,
+  pickerBusy: false,
   selectedConfigId: null,
   selectedConsoleId: null,
   editing: null,
@@ -275,18 +284,39 @@ function saveUi() {
 
 function applySnapshot(snap) {
   if (!snap || typeof snap !== 'object') return
+  const previousScope = state.activeWorkspace ? state.activeWorkspace.path : null
   state.configs = Array.isArray(snap.configs) ? snap.configs : []
   state.groups = Array.isArray(snap.groups) ? snap.groups : []
   state.consoles = Array.isArray(snap.consoles) ? snap.consoles : []
   state.activeWorkspace = snap.activeWorkspace && typeof snap.activeWorkspace === 'object' ? snap.activeWorkspace : null
+  state.focusedWorkspace =
+    snap.focusedWorkspace && typeof snap.focusedWorkspace === 'object' ? snap.focusedWorkspace : null
+  state.scopePinned = snap.scopePinned === true
+  state.projects = Array.isArray(snap.projects) ? snap.projects : []
   if (snap.settings && typeof snap.settings === 'object') {
     state.settings = { ...DEFAULT_SETTINGS, ...snap.settings }
   }
   if (!state.autoscrollPrefSet) state.ui.autoscroll = Boolean(state.settings.autoScroll)
+  const nextScope = state.activeWorkspace ? state.activeWorkspace.path : null
+  if (previousScope !== null && previousScope !== nextScope) {
+    state.editing = null
+    state.editorBuiltFor = null
+    state.tool = null
+    state.toolBuiltFor = null
+    state.selectedConfigId = null
+    state.selectedConsoleId = null
+    const activeMeta = state.consoles.find((m) => m.active)
+    if (activeMeta) {
+      state.selectedConfigId = activeMeta.configId
+      state.selectedConsoleId = activeMeta.consoleId
+      state.ui.collapsed = false
+    }
+  }
   ensureSelection()
   renderSelect()
   renderAll()
   void syncSelectedConsole()
+  if (snap.openPicker === true) void openProjectPicker({ refresh: false })
 }
 
 async function refreshSnapshot() {
@@ -311,6 +341,10 @@ async function refreshSnapshot() {
 function onChanged(payload) {
   if (!payload || typeof payload !== 'object') return
   if (Array.isArray(payload.consoles)) state.consoles = payload.consoles
+  if (Array.isArray(payload.projects)) {
+    state.projects = payload.projects
+    if (state.pickerOpen) renderPicker()
+  }
   ensureSelection()
   renderTabs()
   renderConsoleFrame()
@@ -319,8 +353,10 @@ function onChanged(payload) {
   renderLauncher()
   if (payload.configsChanged === true) {
     void refreshSnapshot()
+    if (payload.openPicker === true) void openProjectPicker({ refresh: false })
     return
   }
+  if (payload.openPicker === true) void openProjectPicker({ refresh: true })
   void syncSelectedConsole()
 }
 
@@ -582,8 +618,9 @@ function renderLauncher() {
   const ws = state.activeWorkspace
   els.workspaceLine.hidden = !ws
   if (ws) {
-    els.workspaceLine.textContent = `Workspace: ${ws.name}`
-    els.workspaceLine.title = ws.path
+    els.workspaceLine.textContent = `Workspace: ${ws.name}${state.scopePinned ? ' · fisso' : ''}`
+    els.workspaceLine.title = `${ws.path} — clic per cambiare progetto`
+    els.workspaceLine.setAttribute('aria-label', `Progetto ${ws.name}: apri selettore progetti`)
   } else {
     els.workspaceLine.textContent = ''
   }
@@ -608,12 +645,153 @@ function renderAll() {
   renderTabs()
   renderConsoleFrame()
   renderTools()
+  renderPicker()
   renderMessage()
 }
 
 function renderMessage() {
   els.message.textContent = state.message
   els.message.hidden = state.message.length === 0
+}
+
+// ---------- project picker ----------
+
+let pickerOpening = false
+
+function renderPicker() {
+  const layer = els.pickerLayer
+  if (!layer) return
+  layer.hidden = !state.pickerOpen
+  if (!state.pickerOpen) return
+  const list = els.pickerList
+  list.textContent = ''
+  const activePath = state.activeWorkspace ? state.activeWorkspace.path : null
+  const focused = state.focusedWorkspace
+
+  const followCurrent = !state.scopePinned
+  const followRow = h(
+    'button',
+    {
+      class: `pl-picker-row${followCurrent ? ' is-current' : ''}`,
+      type: 'button',
+      disabled: state.pickerBusy,
+      title: focused ? `Segui il workspace attivo di Orca (${focused.path})` : 'Nessun workspace locale attivo in Orca',
+      onclick: () => {
+        void selectProject(null)
+      }
+    },
+    h('span', { class: 'pl-picker-dot' }),
+    h(
+      'span',
+      { class: 'pl-picker-main' },
+      h('span', { class: 'pl-picker-name', text: 'Segui workspace attivo' }),
+      h('span', {
+        class: 'pl-picker-sub',
+        text: focused ? focused.name : "Nessun workspace locale attivo in Orca"
+      })
+    ),
+    h(
+      'span',
+      { class: 'pl-picker-badges' },
+      followCurrent ? h('span', { class: 'pl-picker-badge', text: 'seguito' }) : null
+    )
+  )
+  list.append(followRow)
+  list.append(h('div', { class: 'pl-picker-section', text: 'Progetti con launcher' }))
+
+  const projects = state.projects.slice()
+  if (projects.length === 0) {
+    list.append(h('div', { class: 'pl-picker-empty', text: 'Nessun progetto con configurazioni o processi.' }))
+  }
+  for (const project of projects) {
+    const running = project.runningCount > 0
+    const names = Array.isArray(project.runningNames) ? project.runningNames : []
+    const subText = names.length > 0 ? `In esecuzione: ${names.join(', ')} · ${project.path}` : project.path
+    const badges = [
+      running
+        ? h('span', {
+            class: 'pl-picker-badge is-running',
+            text: project.runningCount === 1 ? '1 attivo' : `${project.runningCount} attivi`
+          })
+        : null,
+      h('span', { class: 'pl-picker-badge', text: `${project.configCount} cfg` }),
+      project.pinned ? h('span', { class: 'pl-picker-badge', text: 'fisso' }) : null
+    ]
+    const isCurrent = project.path === activePath
+    list.append(
+      h(
+        'button',
+        {
+          class: `pl-picker-row${isCurrent ? ' is-current' : ''}`,
+          type: 'button',
+          disabled: state.pickerBusy,
+          title: `${project.name}\n${project.path}${names.length > 0 ? `\nIn esecuzione: ${names.join(', ')}` : ''}`,
+          onclick: () => {
+            void selectProject(project.path)
+          }
+        },
+        h('span', { class: `pl-picker-dot${running ? ' is-running' : ''}` }),
+        h(
+          'span',
+          { class: 'pl-picker-main' },
+          h('span', { class: 'pl-picker-name', text: project.name }),
+          h('span', { class: 'pl-picker-sub', text: subText })
+        ),
+        h('span', { class: 'pl-picker-badges' }, ...badges)
+      )
+    )
+  }
+}
+
+async function openProjectPicker({ refresh = true } = {}) {
+  if (state.pickerOpen || pickerOpening) return
+  pickerOpening = true
+  try {
+    if (refresh) await refreshSnapshot()
+    if (state.pickerOpen) return
+    state.pickerOpen = true
+    state.pickerBusy = false
+    renderPicker()
+    try {
+      await request('launcher.pickerAck')
+    } catch {
+      // acknowledgement is best effort
+    }
+    const firstRow = els.pickerList.querySelector('button')
+    if (firstRow) firstRow.focus()
+  } finally {
+    pickerOpening = false
+  }
+}
+
+function closeProjectPicker() {
+  if (!state.pickerOpen || state.pickerBusy) return
+  state.pickerOpen = false
+  renderPicker()
+}
+
+async function selectProject(path) {
+  if (state.pickerBusy) return
+  state.pickerBusy = true
+  renderPicker()
+  try {
+    const result = await request('launcher.selectProject', { path })
+    if (!result || result.ok !== true) {
+      showMessage((result && result.error && result.error.message) || 'Selezione progetto fallita')
+      state.pickerBusy = false
+      renderPicker()
+      return
+    }
+    state.pickerOpen = false
+    state.pickerBusy = false
+    clearMessage()
+    renderPicker()
+    await refreshSnapshot()
+  } catch (error) {
+    showMessage(`Selezione progetto fallita: ${describeError(error)}`)
+    state.pickerBusy = false
+    renderPicker()
+  }
 }
 
 // ---------- actions ----------
@@ -1665,7 +1843,9 @@ async function fillWorkspaces(tool) {
     tool.workspacesError = describeError(error)
   }
   if (!tool.workspacePath) {
-    const focused = tool.workspaces.find((w) => w.focused) ?? tool.workspaces[0]
+    const preferredPath = state.activeWorkspace ? state.activeWorkspace.path : null
+    const preferred = preferredPath ? tool.workspaces.find((w) => w.path === preferredPath) : null
+    const focused = preferred ?? tool.workspaces.find((w) => w.focused) ?? tool.workspaces[0]
     if (focused) tool.workspacePath = focused.path
   }
 }
@@ -2161,6 +2341,22 @@ function wireSplitter() {
 }
 
 function wireEvents() {
+  els.pickerClose.innerHTML = ICONS.close
+  els.workspaceLine.addEventListener('click', () => {
+    void openProjectPicker({ refresh: true })
+  })
+  els.pickerClose.addEventListener('click', () => {
+    closeProjectPicker()
+  })
+  els.pickerBackdrop.addEventListener('click', () => {
+    closeProjectPicker()
+  })
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && state.pickerOpen && els.modal.hidden) {
+      event.preventDefault()
+      closeProjectPicker()
+    }
+  })
   els.configSelect.addEventListener('change', () => {
     const value = els.configSelect.value
     if (!value) return

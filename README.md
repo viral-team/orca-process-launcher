@@ -25,11 +25,19 @@ launch configurations.
 - **Security**: processes run with the current user's privileges; configuration validation
   (paths, env names, commands); secret env values live only in Orca's encrypted secrets store,
   never reach the panel or configuration storage, and are masked in console output.
-- **Workspace-scoped launcher**: the selector follows Orca's focused workspace
+- **Workspace-scoped launcher**: by default the selector follows Orca's focused workspace
   (`workspace:read` + the `workspace.changed` event). Configurations created with `+` or the AI
-  tool are stored with that workspace path and appear only there; manual configurations saved
-  before v0.3 (without a workspace) stay visible everywhere. A workspace with no
+  tool are stored with the selected workspace path and appear only there; manual configurations
+  saved before v0.3 (without a workspace) stay visible everywhere. A workspace with no
   `.vscode/launch.json`/`tasks.json` and no saved configurations shows an empty selector.
+- **Project switcher from the status bar**: the `Launcher` status bar item shows the number of
+  running processes across all projects; clicking it opens (or focuses) the panel and raises a
+  project picker listing every local Orca workspace with launcher configurations or running
+  processes (running projects first, with their active process names and counts). Selecting a
+  project pins the panel to it without changing Orca's focused workspace; the workspace line above
+  the launcher buttons opens the same picker. "Segui workspace attivo" returns to following focus.
+  Processes of other projects keep running in the worker and stay visible/controllable when their
+  project is selected: the launcher auto-selects a running configuration and its console.
 - **Live VS Code configurations**: `.vscode/launch.json` and `.vscode/tasks.json` (JSONC) of the
   focused workspace appear automatically in the selector and are read live (`.vscode` changes
   and workspace switches refresh the list; nothing is copied into plugin storage). Debugger-backed
@@ -66,7 +74,7 @@ launch configurations.
   and the plugin bridge (`orca.plugin.request` / `orca.plugin.on`). The panel never spawns or
   kills anything itself.
 - Workers: configuration manager, process manager, output stream handler, console manager,
-  persistence layer, workspace-scoped VS Code discovery (`workspace-configs.ts`), JSONC mapping
+  persistence layer, multi-workspace VS Code discovery (`workspace-configs.ts`), JSONC mapping
   (`vscode.ts`), project context collector (`context.ts`) and AI client (`ai.ts`) are separate
   modules under `src/`.
 - Settings (Settings › Plugins): console buffer limits, stop grace, confirmations, notifications,

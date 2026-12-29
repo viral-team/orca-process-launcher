@@ -170,6 +170,11 @@ export class ProcessManager {
     return this.active.size
   }
 
+  /** One entry per active run (duplicates allowed for configurations started multiple times). */
+  activeConfigIds(): string[] {
+    return [...this.active.values()].map((run) => run.configId)
+  }
+
   activeNames(): string[] {
     return [...new Set([...this.active.values()].map((run) => run.configName))]
   }

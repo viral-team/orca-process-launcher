@@ -15,7 +15,7 @@
             <button id="btn-new" class="pl-icon-btn" type="button" title="Nuova configurazione" aria-label="Nuova configurazione"></button>
             <button id="btn-ai" class="pl-icon-btn" type="button" title="Suggerisci configurazioni con AI" aria-label="Suggerisci con AI"></button>
           </div>
-          <div id="workspace-line" class="pl-workspace" hidden></div>
+          <button id="workspace-line" class="pl-workspace" type="button" hidden></button>
           <div class="pl-row pl-actions">
             <button id="btn-start" class="pl-btn pl-btn-primary" type="button"></button>
             <button id="btn-stop" class="pl-btn" type="button"></button>
@@ -52,6 +52,18 @@
           <button id="btn-bottom" class="pl-bottom-jump" type="button" title="Vai alle ultime righe" hidden>↓ Ultime righe</button>
         </div>
       </section>
+    </div>
+
+    <div id="picker-layer" class="pl-picker-layer" hidden>
+      <div id="picker-backdrop" class="pl-picker-backdrop"></div>
+      <div id="picker" class="pl-picker" role="dialog" aria-modal="true" aria-labelledby="picker-title">
+        <div class="pl-picker-head">
+          <span id="picker-title" class="pl-picker-title">Launcher per progetto</span>
+          <button id="picker-close" class="pl-icon-btn" type="button" title="Chiudi" aria-label="Chiudi"></button>
+        </div>
+        <div id="picker-list" class="pl-picker-list"></div>
+        <div class="pl-picker-foot">Aggancia il pannello a un progetto senza spostare il focus di Orca.</div>
+      </div>
     </div>
 
     <div id="modal" class="pl-modal" hidden>

@@ -129,12 +129,29 @@ export interface ActiveWorkspace {
   path: string
 }
 
+/** A local Orca workspace shown in the project switcher. */
+export interface ProjectDTO {
+  id: string | null
+  name: string
+  path: string
+  focused: boolean
+  pinned: boolean
+  configCount: number
+  runningCount: number
+  runningNames: string[]
+}
+
 export interface Snapshot {
   configs: ConfigDTO[]
   groups: GroupDTO[]
   consoles: ConsoleMeta[]
   settings: EffectiveSettings
+  /** Selected scope: the pinned project, or Orca's focused workspace when not pinned. */
   activeWorkspace: ActiveWorkspace | null
+  focusedWorkspace: ActiveWorkspace | null
+  scopePinned: boolean
+  projects: ProjectDTO[]
+  openPicker: boolean
   revision: number
 }
 
@@ -247,6 +264,8 @@ declare module 'orca' {
     'launcher.start': { input: { configId: string }; output: StartResult }
     'launcher.stop': { input: { configId?: string; runId?: string }; output: OpResult }
     'launcher.restart': { input: { configId: string }; output: OpResult }
+    'launcher.selectProject': { input: { path: string | null }; output: OpResult }
+    'launcher.pickerAck': { input: Record<string, never>; output: OpResult }
     'console.read': {
       input: { consoleId: string; epoch?: number | null; afterSeq: number; maxLines?: number }
       output: ConsoleReadResult
@@ -261,6 +280,12 @@ declare module 'orca' {
     'ai.clearKey': { input: Record<string, never>; output: AiSetKeyResult }
   }
   interface PluginPanelEvents {
-    'launcher.changed': { revision: number; configsChanged: boolean; consoles: ConsoleMeta[] }
+    'launcher.changed': {
+      revision: number
+      configsChanged: boolean
+      consoles: ConsoleMeta[]
+      projects?: ProjectDTO[]
+      openPicker?: boolean
+    }
   }
 }

@@ -16,6 +16,7 @@ import type {
   FieldError,
   GroupDTO,
   OpResult,
+  ProjectDTO,
   Snapshot,
   StartResult
 } from './protocol.ts'
@@ -61,6 +62,7 @@ class WorkerRuntime {
   private allTails: StoredConsoleTail[] = []
   private revision = 0
   private configsChanged = false
+  private pendingPicker = false
   private broadcastTimer: NodeJS.Timeout | null = null
   private closed = false
   private ready: Promise<void> = Promise.resolve()
@@ -108,10 +110,13 @@ class WorkerRuntime {
     try {
       this.disposables.push(
         this.orca.commands.register('launcher.show', async () => {
+          this.pendingPicker = true
           try {
             await openOwnPanel()
+            this.flushBroadcastNow()
             return 'Process Launcher mostrato nel pannello laterale.'
           } catch (error) {
+            this.pendingPicker = false
             return `Impossibile aprire il pannello: ${errorMessage(error)}`
           }
         })
@@ -143,7 +148,7 @@ class WorkerRuntime {
       this.history = await loadHistory(this.orca.storage).catch(() => [])
       await this.workspaceConfigs.init().catch((error) => this.orca.log(`workspace init failed: ${errorMessage(error)}`))
       this.allTails = await loadTails(this.orca.storage).catch(() => [])
-      this.restoreVisibleTails()
+      this.restoreAllTails()
       const runtime = await loadRuntime(this.orca.storage).catch(() => [])
       if (runtime.length > 0) {
         reconcileOrphans(runtime, {
@@ -200,7 +205,9 @@ class WorkerRuntime {
     const payload = {
       revision: this.revision,
       configsChanged: this.configsChanged,
-      consoles: this.consoles.allMetas().filter((meta) => visibleIds.has(meta.configId))
+      consoles: this.consoles.allMetas().filter((meta) => visibleIds.has(meta.configId)),
+      projects: this.buildProjects(),
+      openPicker: this.pendingPicker
     }
     this.configsChanged = false
     try {
@@ -324,23 +331,102 @@ class WorkerRuntime {
     } catch (error) {
       this.orca.log(`workspace refresh failed: ${errorMessage(error)}`)
     }
-    const active = this.workspaceConfigs.activeWorkspace
+    const scope = this.workspaceConfigs.scopeWorkspace
+    const focused = this.workspaceConfigs.focusedWorkspace
     const visibleManual = this.configManager
       .list()
-      .filter((config) => !config.workspacePath || (active !== null && config.workspacePath === active.path))
+      .filter((config) => !config.workspacePath || (scope !== null && config.workspacePath === scope.path))
     const manualDTOs = await Promise.all(visibleManual.map((config) => this.configManager.toDTO(config)))
-    const virtualDTOs = await this.workspaceConfigs.dtos()
+    const virtualDTOs = scope ? await this.workspaceConfigs.dtosFor(scope.path) : []
     const configs: ConfigDTO[] = [...virtualDTOs, ...manualDTOs]
     const groups = this.computeGroups(configs)
     const visibleIds = new Set(configs.map((config) => config.id))
+    const projects = this.buildProjects()
     return {
       configs,
       groups,
       consoles: this.consoles.allMetas().filter((meta) => visibleIds.has(meta.configId)),
       settings: { ...this.settings },
-      activeWorkspace: active ? { id: active.id, name: active.name, path: active.path } : null,
+      activeWorkspace: scope ? { id: scope.id, name: scope.name, path: scope.path } : null,
+      focusedWorkspace: focused ? { id: focused.id, name: focused.name, path: focused.path } : null,
+      scopePinned: this.workspaceConfigs.pinned !== null,
+      projects,
+      openPicker: this.pendingPicker,
       revision: this.revision
     }
+  }
+
+  private buildProjects(): ProjectDTO[] {
+    const scope = this.workspaceConfigs.scopeWorkspace
+    const focused = this.workspaceConfigs.focusedWorkspace
+    const pinnedPath = this.workspaceConfigs.pinned
+    const runningByPath = new Map<string, { count: number; names: Set<string> }>()
+    for (const configId of this.pm.activeConfigIds()) {
+      const config = this.resolveConfig(configId)
+      const workspacePath = config?.workspacePath ?? scope?.path ?? null
+      if (!workspacePath) continue
+      let bucket = runningByPath.get(workspacePath)
+      if (!bucket) {
+        bucket = { count: 0, names: new Set() }
+        runningByPath.set(workspacePath, bucket)
+      }
+      bucket.count += 1
+      bucket.names.add(config?.name ?? configId)
+    }
+    const manual = this.configManager.list()
+    const projects: ProjectDTO[] = []
+    for (const workspace of this.workspaceConfigs.workspaces) {
+      const virtualCount = this.workspaceConfigs.virtualEntriesFor(workspace.path).length
+      const scopedManualCount = manual.filter((config) => config.workspacePath === workspace.path).length
+      const globalManualCount =
+        workspace.path === focused?.path
+          ? manual.filter((config) => !config.workspacePath).length
+          : 0
+      const running = runningByPath.get(workspace.path)
+      const configCount = virtualCount + scopedManualCount + globalManualCount
+      const runningCount = running?.count ?? 0
+      if (configCount === 0 && runningCount === 0 && pinnedPath !== workspace.path) continue
+      projects.push({
+        id: workspace.id,
+        name: workspace.name,
+        path: workspace.path,
+        focused: workspace.path === focused?.path,
+        pinned: pinnedPath === workspace.path,
+        configCount,
+        runningCount,
+        runningNames: running ? [...running.names] : []
+      })
+    }
+    projects.sort(
+      (a, b) =>
+        Number(b.runningCount > 0) - Number(a.runningCount > 0) ||
+        Number(b.pinned) - Number(a.pinned) ||
+        Number(b.focused) - Number(a.focused) ||
+        a.name.localeCompare(b.name, 'it')
+    )
+    return projects
+  }
+
+  private async selectProject(input: { path?: string | null }): Promise<OpResult> {
+    try {
+      await this.workspaceConfigs.refresh()
+    } catch (error) {
+      this.orca.log(`workspace refresh failed: ${errorMessage(error)}`)
+    }
+    const rawPath = input && typeof input === 'object' ? input.path : null
+    if (rawPath !== null && rawPath !== undefined) {
+      if (typeof rawPath !== 'string' || rawPath.trim().length === 0) {
+        return { ok: false, error: { field: 'workspace', message: 'Percorso del progetto non valido' } }
+      }
+      if (!this.workspaceConfigs.setPinned(rawPath)) {
+        return { ok: false, error: { field: 'workspace', message: 'Workspace locale non trovato' } }
+      }
+    } else {
+      this.workspaceConfigs.setPinned(null)
+    }
+    this.restoreAllTails()
+    this.markConfigsChanged()
+    return { ok: true }
   }
 
   private computeGroups(configs: readonly ConfigDTO[]): GroupDTO[] {
@@ -359,9 +445,9 @@ class WorkerRuntime {
     if (typeof input === 'object' && input !== null && !Array.isArray(input)) {
       const rec = input as Record<string, unknown>
       const hasId = typeof rec.id === 'string' && rec.id.trim().length > 0
-      const active = this.workspaceConfigs.activeWorkspace
-      if (!hasId && active && rec.workspacePath === undefined && rec.workspacePath !== null) {
-        effective = { ...rec, workspacePath: active.path }
+      const scope = this.workspaceConfigs.scopeWorkspace
+      if (!hasId && scope && rec.workspacePath === undefined && rec.workspacePath !== null) {
+        effective = { ...rec, workspacePath: scope.path }
       }
     }
     const result = await this.configManager.save(effective)
@@ -427,24 +513,30 @@ class WorkerRuntime {
   }
 
   private visibleConfigIds(): Set<string> {
-    const active = this.workspaceConfigs.activeWorkspace
+    const scope = this.workspaceConfigs.scopeWorkspace
     const ids = new Set<string>()
     for (const config of this.configManager.list()) {
-      if (!config.workspacePath || (active !== null && config.workspacePath === active.path)) ids.add(config.id)
+      if (!config.workspacePath || (scope !== null && config.workspacePath === scope.path)) ids.add(config.id)
     }
-    for (const entry of this.workspaceConfigs.virtualEntries()) ids.add(entry.id)
+    if (scope) {
+      for (const entry of this.workspaceConfigs.virtualEntriesFor(scope.path)) ids.add(entry.id)
+    }
     return ids
   }
 
-  private restoreVisibleTails(): void {
-    this.consoles.restoreTails(this.allTails, this.visibleConfigIds())
+  /** Restores persisted console tails for every known configuration (across projects). */
+  private restoreAllTails(): void {
+    const validIds = new Set<string>()
+    for (const config of this.configManager.list()) validIds.add(config.id)
+    for (const entry of this.workspaceConfigs.virtualEntries()) validIds.add(entry.id)
+    this.consoles.restoreTails(this.allTails, validIds)
   }
 
   private async handleWorkspaceEvent(): Promise<void> {
     try {
       const result = await this.workspaceConfigs.refresh()
       if (result.changed) {
-        this.restoreVisibleTails()
+        this.restoreAllTails()
         this.markConfigsChanged()
       }
     } catch (error) {
@@ -620,6 +712,14 @@ class WorkerRuntime {
     this.orca.panels.handle('launcher.restart', async (input) => {
       await this.ready
       return this.restartConfig(input.configId)
+    })
+    this.orca.panels.handle('launcher.selectProject', async (input) => {
+      await this.ready
+      return this.selectProject(input)
+    })
+    this.orca.panels.handle('launcher.pickerAck', async () => {
+      this.pendingPicker = false
+      return { ok: true }
     })
     this.orca.panels.handle('console.read', async (input): Promise<ConsoleReadResult> => {
       await this.ready

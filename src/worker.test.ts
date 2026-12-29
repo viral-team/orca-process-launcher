@@ -433,7 +433,7 @@ test('reconciles a verified orphan pid on startup and leaves an unverifiable one
 
 function mockWorkspace(
   host: MockHost,
-  workspaces: { id: string; name: string; path: string }[],
+  workspaces: { id: string; name: string; path: string; branch?: string | null; project?: string | null }[],
   focusedId: string | null
 ): void {
   host.respond('workspace.list', {
@@ -441,10 +441,10 @@ function mockWorkspace(
       id: ws.id,
       kind: 'worktree',
       name: ws.name,
-      project: null,
+      project: ws.project ?? null,
       projectId: null,
       path: ws.path,
-      branch: null,
+      branch: ws.branch ?? null,
       hostId: 'local'
     })),
     truncated: false
@@ -592,6 +592,165 @@ test('lists live .vscode configs for the focused workspace, applies overrides an
     await worker.deactivate()
     fs.rmSync(workspace, { recursive: true, force: true })
     fs.rmSync(other, { recursive: true, force: true })
+  }
+})
+
+test('pins a project without stealing focus, keeps background processes controllable and lists projects with launchers', async () => {
+  const release = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-release-'))
+  const testing = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-testing-'))
+  const third = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-third-'))
+  for (const dir of [release, testing]) fs.mkdirSync(path.join(dir, '.vscode'), { recursive: true })
+  const script = 'console.log("tick"); setInterval(() => {}, 1000)'
+  fs.writeFileSync(
+    path.join(release, '.vscode', 'launch.json'),
+    JSON.stringify({
+      configurations: [{ name: 'Backend', type: 'node', request: 'launch', runtimeExecutable: process.execPath, runtimeArgs: ['-e', script] }]
+    })
+  )
+  fs.writeFileSync(
+    path.join(testing, '.vscode', 'launch.json'),
+    JSON.stringify({
+      configurations: [{ name: 'Controller', type: 'node', request: 'launch', runtimeExecutable: process.execPath, runtimeArgs: ['-e', script] }]
+    })
+  )
+  const host = mockHost({ settings: { confirmStop: false, stopGraceMs: 300 } })
+  mockWorkspace(
+    host,
+    [
+      { id: 'w1', name: 'Release', path: release },
+      { id: 'w2', name: 'Testing', path: testing },
+      { id: 'w3', name: 'Other', path: third }
+    ],
+    'w1'
+  )
+  const worker = await mountWorker(main, { host })
+  try {
+    const snap1: Snapshot = await worker.request('launcher.snapshot')
+    assert.equal(snap1.activeWorkspace?.path, release)
+    assert.equal(snap1.scopePinned, false)
+    assert.equal(snap1.focusedWorkspace?.path, release)
+    assert.deepEqual(snap1.projects.map((project) => [project.name, project.configCount, project.runningCount]), [
+      ['Release', 1, 0],
+      ['Testing', 1, 0]
+    ])
+    const backendId = snap1.configs.find((config) => config.name === 'Backend')!.id
+    const started = await worker.request('launcher.start', { configId: backendId })
+    assert.equal(started.ok, true, started.error?.message)
+    const backendConsoleId = started.consoleId!
+    await waitFor('release backend running', async () => {
+      const snap: Snapshot = await worker.request('launcher.snapshot')
+      return snap.consoles.find((console) => console.consoleId === backendConsoleId)?.state === 'running'
+    })
+
+    const selected = await worker.request('launcher.selectProject', { path: testing })
+    assert.equal(selected.ok, true)
+    let snap: Snapshot = await worker.request('launcher.snapshot')
+    assert.equal(snap.activeWorkspace?.path, testing)
+    assert.equal(snap.scopePinned, true)
+    assert.equal(snap.focusedWorkspace?.path, release)
+    assert.deepEqual(snap.configs.map((config) => config.name), ['Controller'])
+    assert.equal(snap.consoles.some((console) => console.configId === backendId), false)
+    const releaseProject = snap.projects.find((project) => project.path === release)
+    assert.equal(releaseProject?.runningCount, 1)
+    assert.deepEqual(releaseProject?.runningNames, ['Backend'])
+    assert.equal(snap.projects.find((project) => project.path === testing)?.pinned, true)
+
+    // A pinned scope keeps a new manual configuration in that project.
+    const manual = await worker.request('config.save', configInput({ name: 'Testing manual', command: 'echo', args: ['ok'] }))
+    assert.equal(manual.ok, true)
+    assert.equal(manual.config?.workspacePath, testing)
+
+    // Orca focus changes do not move a pinned panel.
+    mockWorkspace(
+      host,
+      [
+        { id: 'w1', name: 'Release', path: release },
+        { id: 'w2', name: 'Testing', path: testing },
+        { id: 'w3', name: 'develop', path: third, branch: 'develop' }
+      ],
+      'w3'
+    )
+    await worker.emit('workspace.changed', {
+      context: { workspaceId: 'w3', branch: '', displayName: 'Other', terminals: [] }
+    })
+    await waitFor('focused workspace updates while pinned', async () => {
+      const current: Snapshot = await worker.request('launcher.snapshot')
+      return current.focusedWorkspace?.path === third
+    })
+    snap = await worker.request('launcher.snapshot')
+    assert.equal(snap.activeWorkspace?.path, testing)
+    assert.equal(snap.scopePinned, true)
+    assert.equal(snap.focusedWorkspace?.path, third)
+
+    // A background process of another project can still be stopped while pinned elsewhere.
+    const stopped = await worker.request('launcher.stop', { configId: backendId })
+    assert.equal(stopped.ok, true, stopped.error?.message)
+    await waitFor('background process stops', async () => {
+      const current: Snapshot = await worker.request('launcher.snapshot')
+      return current.projects.find((project) => project.path === release)?.runningCount === 0
+    })
+    const restarted = await worker.request('launcher.restart', { configId: backendId })
+    assert.equal(restarted.ok, true, restarted.error?.message)
+    await waitFor('background process restarts from another pinned project', async () => {
+      const current: Snapshot = await worker.request('launcher.snapshot')
+      return current.projects.find((project) => project.path === release)?.runningCount === 1
+    })
+    const stoppedAgain = await worker.request('launcher.stop', { configId: backendId })
+    assert.equal(stoppedAgain.ok, true, stoppedAgain.error?.message)
+    await waitFor('restarted background process stops', async () => {
+      const current: Snapshot = await worker.request('launcher.snapshot')
+      return current.projects.find((project) => project.path === release)?.runningCount === 0
+    })
+
+    // Following the active workspace again moves the scope back to Orca's focused workspace.
+    await worker.request('launcher.selectProject', { path: null })
+    snap = await worker.request('launcher.snapshot')
+    assert.equal(snap.activeWorkspace?.path, third)
+    assert.equal(snap.activeWorkspace?.name, path.basename(third))
+    assert.equal(snap.scopePinned, false)
+    assert.deepEqual(snap.configs.map((config) => config.name), [])
+
+    const missing = await worker.request('launcher.selectProject', { path: path.join(testing, 'nope') })
+    assert.equal(missing.ok, false)
+
+    const ack = await worker.request('launcher.pickerAck')
+    assert.equal(ack.ok, true)
+    const afterAck: Snapshot = await worker.request('launcher.snapshot')
+    assert.equal(afterAck.openPicker, false)
+  } finally {
+    await worker.deactivate()
+    fs.rmSync(release, { recursive: true, force: true })
+    fs.rmSync(testing, { recursive: true, force: true })
+    fs.rmSync(third, { recursive: true, force: true })
+  }
+})
+
+test('launcher.show opens the panel and requests the project picker until the panel acknowledges it', async () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-fake-orca-'))
+  const fakeCli = path.join(binDir, 'orca')
+  fs.writeFileSync(
+    fakeCli,
+    '#!/bin/sh\ncase "$*" in\n  *"plugin list"*) printf \'{"ok":true,"result":{"plugins":[{"pluginKey":"viral-team.process-launcher","status":"running","isDev":true,"hasPanels":true}]}}\\n\' ;;\n  *"plugin open"*) printf \'{"ok":true,"result":{}}\\n\' ;;\n  *) exit 1 ;;\nesac\n'
+  )
+  fs.chmodSync(fakeCli, 0o755)
+  const previous = process.env.ORCA_CLI_COMMAND
+  process.env.ORCA_CLI_COMMAND = fakeCli
+  const host = mockHost()
+  const worker = await mountWorker(main, { host })
+  try {
+    const result = await worker.command('launcher.show')
+    assert.ok(typeof result === 'string' && result.includes('mostrato'))
+    const snap: Snapshot = await worker.request('launcher.snapshot')
+    assert.equal(snap.openPicker, true)
+    const ack = await worker.request('launcher.pickerAck')
+    assert.equal(ack.ok, true)
+    const after: Snapshot = await worker.request('launcher.snapshot')
+    assert.equal(after.openPicker, false)
+  } finally {
+    if (previous === undefined) delete process.env.ORCA_CLI_COMMAND
+    else process.env.ORCA_CLI_COMMAND = previous
+    await worker.deactivate()
+    fs.rmSync(binDir, { recursive: true, force: true })
   }
 })
 
