@@ -1759,7 +1759,7 @@ function buildEditor() {
     errorBox,
     field('Nome', nameInput),
     field('Descrizione', descInput),
-    field('Gruppo', h('div', { class: 'pl-field' }, groupSelect, newGroupInput)),
+    field('Gruppo', h('div', { class: 'pl-group-control' }, groupSelect, newGroupInput)),
     field('Comando', commandInput),
     commandHint,
     field('Argomenti', argsInput, 'Un argomento per riga. Le righe vuote vengono ignorate.'),
