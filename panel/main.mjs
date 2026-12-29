@@ -1163,23 +1163,17 @@ function selectConsole(consoleId) {
   if (!consoleId) return
   state.selectedConsoleId = consoleId
   state.followPaused = false
-  // Find matching config and select it
+  // Console -> combo: highlight the configuration that owns this console.
   const consoleMeta = state.consoles.find((m) => m.consoleId === consoleId)
-  if (consoleMeta?.configId) {
+  if (consoleMeta?.configId && state.configs.some((c) => c.id === consoleMeta.configId)) {
     state.selectedConfigId = consoleMeta.configId
-    // Also ensure the config exists in configs list
-    if (!state.configs.some((c) => c.id === consoleMeta.configId)) {
-      // Config might be from .vscode, mark as selected anyway
-      state.selectedConfigId = consoleMeta.configId
-    }
   }
   els.btnBottom.hidden = true
-  if (state.ui.collapsed) {
-    state.ui.collapsed = false
-    saveUi()
-  }
+  if (state.ui.collapsed) state.ui.collapsed = false
   saveUi()
   renderTabs()
+  renderSelect()
+  renderLauncher()
   renderConsoleFrame()
   renderTools()
   const local = getConsoleData(consoleId)
@@ -2520,13 +2514,12 @@ function wireEvents() {
     if (!value) return
     state.selectedConfigId = value
     saveUi()
-    const hasConsole = state.consoles.some((m) => m.configId === value)
-    if (hasConsole) {
-      const target = chooseDefaultConsoleFor(value)
-      if (target) {
-        selectConsole(target)
-        return
-      }
+    // Combo -> console: follow the configuration's live console, when one is running.
+    const activeRuns = state.consoles.filter((m) => m.configId === value && m.active)
+    const live = latestConsole(activeRuns)
+    if (live) {
+      selectConsole(live.consoleId)
+      return
     }
     renderLauncher()
   })
