@@ -63,7 +63,7 @@ export class ConfigurationManager {
     const env: EnvEntryDTO[] = []
     for (const entry of config.env) {
       if (!entry.secret) {
-        env.push({ name: entry.name, secret: false, value: entry.value, hasValue: false })
+        env.push({ name: entry.name, secret: false, value: entry.value, hasValue: entry.value.length > 0 })
         continue
       }
       let hasValue = false
