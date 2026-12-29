@@ -965,6 +965,12 @@ body {
   color: var(--pl-danger);
   border-color: var(--pl-danger);
 }
+
+.pl-badge-is-running {
+  color: var(--pl-danger);
+  border-color: var(--pl-danger);
+  font-weight: bold;
+}
 .pl-badge-unsupported {
   color: var(--orca-muted-foreground);
   border-style: dashed;

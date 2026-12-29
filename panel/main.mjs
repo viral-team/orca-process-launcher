@@ -564,7 +564,12 @@ function renderSelect() {
   const byName = (a, b) => a.name.localeCompare(b.name, 'it')
   const ungrouped = state.configs.filter((c) => !c.group).sort(byName)
   for (const config of ungrouped) {
-    select.append(h('option', { value: config.id, text: config.enabled ? config.name : `${config.name} (disabilitata)` }))
+    const activeRuns = state.consoles.filter((m) => m.configId === config.id && m.active)
+    const hasActive = activeRuns.length > 0
+    const optionText = hasActive
+      ? `${config.name} · <span class="pl-badge is-running">•</span>`
+      : config.enabled ? config.name : `${config.name} (disabilitata)`
+    select.append(h('option', { value: config.id, innerHTML: optionText }))
   }
   const groupNames = new Set(state.groups.map((g) => g.name))
   for (const config of state.configs) if (config.group) groupNames.add(config.group)
@@ -573,7 +578,12 @@ function renderSelect() {
     if (members.length === 0) continue
     const optgroup = h('optgroup', { label: name })
     for (const config of members) {
-      optgroup.append(h('option', { value: config.id, text: config.enabled ? config.name : `${config.name} (disabilitata)` }))
+      const activeRuns = state.consoles.filter((m) => m.configId === config.id && m.active)
+      const hasActive = activeRuns.length > 0
+      const optionText = hasActive
+        ? `${config.name} · <span class="pl-badge is-running">•</span>`
+        : config.enabled ? config.name : `${config.name} (disabilitata)`
+      optgroup.append(h('option', { value: config.id, innerHTML: optionText }))
     }
     select.append(optgroup)
   }
@@ -1015,6 +1025,16 @@ function selectConsole(consoleId) {
   if (!consoleId) return
   state.selectedConsoleId = consoleId
   state.followPaused = false
+  // Find matching config and select it
+  const consoleMeta = state.consoles.find((m) => m.consoleId === consoleId)
+  if (consoleMeta?.configId) {
+    state.selectedConfigId = consoleMeta.configId
+    // Also ensure the config exists in configs list
+    if (!state.configs.some((c) => c.id === consoleMeta.configId)) {
+      // Config might be from .vscode, mark as selected anyway
+      state.selectedConfigId = consoleMeta.configId
+    }
+  }
   els.btnBottom.hidden = true
   if (state.ui.collapsed) {
     state.ui.collapsed = false
