@@ -34,7 +34,8 @@ launch configurations.
   focused workspace appear automatically in the selector and are read live (`.vscode` changes
   and workspace switches refresh the list; nothing is copied into plugin storage). Debugger-backed
   launch configurations run as plain processes with the debugger bypassed:
-  `node`/`pwa-node`/`node-terminal`, `npm`, `python`/`debugpy`, `go`, `coreclr`/`dotnet`,
+  `node`/`pwa-node` (plus `node-terminal` run as its `command` in a shell), `npm`,
+  `python`/`debugpy`, `go`, `coreclr`/`dotnet`,
   `cppdbg`/`lldb`/`swift`, `rust`/`gdb`, `php`/`phpdbg`, `ruby`/`rdbg`, `perl`/`perl5db`,
   `bash`/`sh`; `process`/`shell`/`npm` tasks with platform overrides. For example a `debugpy`
   configuration with `module: "uvicorn"` runs `python -m uvicorn …`; `cwd` and the Python

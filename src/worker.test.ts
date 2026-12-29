@@ -774,6 +774,85 @@ test('reads envFiles at spawn time, keeps values out of storage and masks creden
   }
 })
 
+test('passes launch.json env entries with secret-looking names to the process and masks them in the console', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-jsonenv-'))
+  fs.mkdirSync(path.join(workspace, '.vscode'), { recursive: true })
+  const outFile = path.join(workspace, 'seen.txt')
+  const secretValue = '/home/abstract/fake-credentials.json'
+  fs.writeFileSync(
+    path.join(workspace, '.vscode', 'launch.json'),
+    JSON.stringify({
+      configurations: [
+        {
+          name: 'App',
+          type: 'node',
+          request: 'launch',
+          runtimeExecutable: process.execPath,
+          runtimeArgs: [
+            '-e',
+            `require('node:fs').writeFileSync(${JSON.stringify(outFile)}, String(process.env.GOOGLE_APPLICATION_CREDENTIALS)); console.log('cred=' + process.env.GOOGLE_APPLICATION_CREDENTIALS)`
+          ],
+          env: { GOOGLE_APPLICATION_CREDENTIALS: secretValue }
+        }
+      ]
+    })
+  )
+  const host = mockHost({ settings: { confirmStop: false, stopGraceMs: 300 } })
+  mockWorkspace(host, [{ id: 'w1', name: 'Proj', path: workspace }], 'w1')
+  const worker = await mountWorker(main, { host })
+  try {
+    const snap: Snapshot = await worker.request('launcher.snapshot')
+    assert.deepEqual(snap.configs[0]?.sourceEnvNames, ['GOOGLE_APPLICATION_CREDENTIALS'])
+    const started = await worker.request('launcher.start', { configId: snap.configs[0]!.id })
+    assert.equal(started.ok, true, started.error?.message)
+    await waitFor('json env run finished', async () => {
+      const current: Snapshot = await worker.request('launcher.snapshot')
+      return current.consoles.find((console) => console.consoleId === started.consoleId)?.active === false
+    })
+    assert.equal(fs.readFileSync(outFile, 'utf8'), secretValue)
+    const text = fullText((await readConsole(worker, started.consoleId!)).lines)
+    assert.ok(text.includes('cred=••••'))
+    assert.equal(text.includes(secretValue), false)
+  } finally {
+    await worker.deactivate()
+    fs.rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('maps node-terminal launch configurations to their command line', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-nodeterm-'))
+  fs.mkdirSync(path.join(workspace, '.vscode'), { recursive: true })
+  fs.writeFileSync(
+    path.join(workspace, '.vscode', 'launch.json'),
+    JSON.stringify({
+      configurations: [
+        {
+          name: 'Vite',
+          type: 'node-terminal',
+          request: 'launch',
+          command: 'npm run dev -- --host 127.0.0.1',
+          cwd: '${workspaceFolder}/frontend',
+          env: { BROWSER: 'none' }
+        }
+      ]
+    })
+  )
+  const host = mockHost()
+  mockWorkspace(host, [{ id: 'w1', name: 'Proj', path: workspace }], 'w1')
+  const worker = await mountWorker(main, { host })
+  try {
+    const snap: Snapshot = await worker.request('launcher.snapshot')
+    const config = snap.configs[0]
+    assert.equal(config?.command, 'npm run dev -- --host 127.0.0.1')
+    assert.equal(config?.mode, 'shell')
+    assert.deepEqual(config?.sourceEnvNames, ['BROWSER'])
+    assert.equal(config?.cwd, path.join(workspace, 'frontend'))
+  } finally {
+    await worker.deactivate()
+    fs.rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
 test('warns in the console when an envFile is missing at launch', async () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-envmissing-'))
   const host = mockHost({ settings: { confirmStop: false, stopGraceMs: 400 } })

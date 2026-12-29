@@ -478,8 +478,14 @@ function mapLaunchConfig(
 
   let command = ''
   let args: string[] = []
-
-  if (type === 'node' || type === 'pwa-node' || type === 'node-terminal') {
+  let launchMode: 'direct' | 'shell' = 'direct'
+  if (type === 'node-terminal') {
+    // `node-terminal` launches a command line in a terminal, not a debugged node script.
+    command = withContext(asString(rec.command))
+    if (command.length === 0) return fail('configurazione node-terminal senza command')
+    args = argsOf(rec.args, 'args')
+    launchMode = 'shell'
+  } else if (type === 'node' || type === 'pwa-node') {
     const runtimeExecutable = asString(rec.runtimeExecutable).trim()
     const runtimeArgs = argsOf(rec.runtimeArgs, 'runtimeArgs')
     const program = asString(rec.program).trim()
@@ -574,7 +580,7 @@ function mapLaunchConfig(
       cwd,
       env: envResult.env,
       envFiles: envResult.envFiles,
-      mode: 'direct',
+      mode: launchMode,
       source
     })
   }
