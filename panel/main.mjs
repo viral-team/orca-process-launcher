@@ -94,6 +94,7 @@ const state = {
   settings: { ...DEFAULT_SETTINGS },
   pickerOpen: false,
   pickerBusy: false,
+  pickerActionPath: null,
   selectedConfigId: null,
   selectedConsoleId: null,
   editing: null,
@@ -710,38 +711,51 @@ function renderPicker() {
   for (const project of projects) {
     const running = project.runningCount > 0
     const names = Array.isArray(project.runningNames) ? project.runningNames : []
-    const subText = names.length > 0 ? `In esecuzione: ${names.join(', ')} · ${project.path}` : project.path
-    const badges = [
-      running
-        ? h('span', {
-            class: 'pl-picker-badge is-running',
-            text: project.runningCount === 1 ? '1 attivo' : `${project.runningCount} attivi`
-          })
-        : null,
-      h('span', { class: 'pl-picker-badge', text: `${project.configCount} cfg` }),
-      project.pinned ? h('span', { class: 'pl-picker-badge', text: 'fisso' }) : null
-    ]
     const isCurrent = project.path === activePath
+    const actionBusy = state.pickerActionPath === project.path
+    const actionLabel = running ? `Ferma i processi di ${project.name}` : `Avvia ${project.name}`
+    const actionBtn = h('button', {
+      class: `pl-picker-action${running ? ' is-stop' : ''}`,
+      type: 'button',
+      disabled: state.pickerBusy || actionBusy,
+      title: actionLabel,
+      'aria-label': actionLabel,
+      onclick: (event) => {
+        event.stopPropagation()
+        void toggleProject(project)
+      }
+    })
+    actionBtn.innerHTML = running ? ICONS.stop : ICONS.play
     list.append(
       h(
-        'button',
-        {
-          class: `pl-picker-row${isCurrent ? ' is-current' : ''}`,
-          type: 'button',
-          disabled: state.pickerBusy,
-          title: `${project.name}\n${project.path}${names.length > 0 ? `\nIn esecuzione: ${names.join(', ')}` : ''}`,
-          onclick: () => {
-            void selectProject(project.path)
-          }
-        },
-        h('span', { class: `pl-picker-dot${running ? ' is-running' : ''}` }),
+        'div',
+        { class: `pl-picker-row${isCurrent ? ' is-current' : ''}` },
         h(
-          'span',
-          { class: 'pl-picker-main' },
-          h('span', { class: 'pl-picker-name', text: project.name }),
-          h('span', { class: 'pl-picker-sub', text: subText })
+          'button',
+          {
+            class: 'pl-picker-select',
+            type: 'button',
+            disabled: state.pickerBusy,
+            title: `${project.name}\n${project.path}${names.length > 0 ? `\nIn esecuzione: ${names.join(', ')}` : ''}`,
+            onclick: () => {
+              void selectProject(project.path)
+            }
+          },
+          h('span', { class: `pl-picker-dot${running ? ' is-running' : ''}` }),
+          h(
+            'span',
+            { class: 'pl-picker-main' },
+            h('span', { class: 'pl-picker-name', text: project.name }),
+            h('span', { class: 'pl-picker-sub', text: project.path })
+          ),
+          h(
+            'span',
+            { class: 'pl-picker-badges' },
+            h('span', { class: 'pl-picker-badge', text: `${project.configCount} cfg` }),
+            project.pinned ? h('span', { class: 'pl-picker-badge', text: 'fisso' }) : null
+          )
         ),
-        h('span', { class: 'pl-picker-badges' }, ...badges)
+        actionBtn
       )
     )
   }
@@ -794,6 +808,41 @@ async function selectProject(path) {
   } catch (error) {
     showMessage(`Selezione progetto fallita: ${describeError(error)}`)
     state.pickerBusy = false
+    renderPicker()
+  }
+}
+
+/** Contextual Play/Stop of a project from the picker: starts its default config, stops every
+ *  process the launcher runs for that project. The next state comes from the worker snapshot. */
+async function toggleProject(project) {
+  if (state.pickerBusy || state.pickerActionPath) return
+  const running = project.runningCount > 0
+  if (running && state.settings.confirmStop) {
+    const confirmed = await confirmDialog({
+      title: 'Fermare i processi',
+      text: `Fermare tutti i processi del progetto "${project.name}"?`,
+      confirmLabel: 'Ferma'
+    })
+    if (!confirmed) return
+  }
+  state.pickerActionPath = project.path
+  renderPicker()
+  try {
+    const selectedId =
+      !running && state.activeWorkspace && state.activeWorkspace.path === project.path
+        ? state.selectedConfigId
+        : null
+    const res = running
+      ? await request('launcher.stopProject', { path: project.path })
+      : await request('launcher.startProject', { path: project.path, ...(selectedId ? { configId: selectedId } : {}) })
+    if (!res || res.ok !== true) {
+      showToast((res && res.error && res.error.message) || (running ? 'Arresto fallito' : 'Avvio fallito'))
+    }
+  } catch (error) {
+    showToast(`${running ? 'Arresto' : 'Avvio'} fallito: ${describeError(error)}`)
+  } finally {
+    state.pickerActionPath = null
+    await refreshSnapshot().catch(() => {})
     renderPicker()
   }
 }

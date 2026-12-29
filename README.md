@@ -33,8 +33,11 @@ launch configurations.
 - **Project switcher from the status bar**: the `Launcher` status bar item shows the number of
   running processes across all projects; clicking it opens (or focuses) the panel and raises a
   project picker listing every local Orca workspace with launcher configurations or running
-  processes (running projects first, with their active process names and counts). Selecting a
-  project pins the panel to it without changing Orca's focused workspace; the workspace line above
+  processes (running projects first, with their active process names and counts). Each project row
+  has a contextual Play/Stop button driven by the real running state: Play starts the project's
+  default configuration (or the one currently selected for it in the panel), Stop stops every
+  process the launcher runs for that project. Selecting a project pins the panel to it without
+  changing Orca's focused workspace; the workspace line above
   the launcher buttons opens the same picker. "Segui workspace attivo" returns to following focus.
   Processes of other projects keep running in the worker and stay visible/controllable when their
   project is selected: the launcher auto-selects a running configuration and its console.

@@ -265,6 +265,8 @@ declare module 'orca' {
     'launcher.stop': { input: { configId?: string; runId?: string }; output: OpResult }
     'launcher.restart': { input: { configId: string }; output: OpResult }
     'launcher.selectProject': { input: { path: string | null }; output: OpResult }
+    'launcher.startProject': { input: { path: string; configId?: string }; output: StartResult }
+    'launcher.stopProject': { input: { path: string }; output: OpResult }
     'launcher.pickerAck': { input: Record<string, never>; output: OpResult }
     'console.read': {
       input: { consoleId: string; epoch?: number | null; afterSeq: number; maxLines?: number }

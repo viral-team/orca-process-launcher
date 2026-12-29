@@ -725,6 +725,80 @@ test('pins a project without stealing focus, keeps background processes controll
   }
 })
 
+test('starts a project default configuration and stops every process of that project', async () => {
+  const alpha = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-proj-a-'))
+  const beta = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-proj-b-'))
+  for (const dir of [alpha, beta]) fs.mkdirSync(path.join(dir, '.vscode'), { recursive: true })
+  const script = 'console.log("up"); setInterval(() => {}, 1000)'
+  fs.writeFileSync(
+    path.join(alpha, '.vscode', 'launch.json'),
+    JSON.stringify({
+      configurations: [
+        { name: 'Alpha one', type: 'node', request: 'launch', runtimeExecutable: process.execPath, runtimeArgs: ['-e', script] },
+        { name: 'Alpha two', type: 'node', request: 'launch', runtimeExecutable: process.execPath, runtimeArgs: ['-e', script] }
+      ]
+    })
+  )
+  fs.writeFileSync(
+    path.join(beta, '.vscode', 'launch.json'),
+    JSON.stringify({
+      configurations: [
+        { name: 'Beta', type: 'node', request: 'launch', runtimeExecutable: process.execPath, runtimeArgs: ['-e', script] }
+      ]
+    })
+  )
+  const host = mockHost({ settings: { confirmStop: false, stopGraceMs: 300 } })
+  mockWorkspace(
+    host,
+    [
+      { id: 'w1', name: 'Alpha', path: alpha },
+      { id: 'w2', name: 'Beta', path: beta }
+    ],
+    'w1'
+  )
+  const worker = await mountWorker(main, { host })
+  try {
+    const empty = await worker.request('launcher.stopProject', { path: alpha })
+    assert.equal(empty.ok, false)
+    const missing = await worker.request('launcher.startProject', { path: '' })
+    assert.equal(missing.ok, false)
+
+    const started = await worker.request('launcher.startProject', { path: alpha })
+    assert.equal(started.ok, true, started.error?.message)
+    await waitFor('default project config running', async () => {
+      const current: Snapshot = await worker.request('launcher.snapshot')
+      return current.projects.find((project) => project.path === alpha)?.runningCount === 1
+    })
+    let snap: Snapshot = await worker.request('launcher.snapshot')
+    assert.deepEqual(snap.projects.find((project) => project.path === alpha)?.runningNames, ['Alpha one'])
+
+    // The panel can pass the configuration currently selected for that project.
+    const secondId = snap.configs.find((config) => config.name === 'Alpha two')!.id
+    const second = await worker.request('launcher.startProject', { path: alpha, configId: secondId })
+    assert.equal(second.ok, true, second.error?.message)
+    await waitFor('selected project config running', async () => {
+      const current: Snapshot = await worker.request('launcher.snapshot')
+      return current.projects.find((project) => project.path === alpha)?.runningCount === 2
+    })
+
+    // Pinned to another project, Stop still reaches every process of the target project.
+    const pinned = await worker.request('launcher.selectProject', { path: beta })
+    assert.equal(pinned.ok, true)
+    const stopped = await worker.request('launcher.stopProject', { path: alpha })
+    assert.equal(stopped.ok, true, stopped.error?.message)
+    await waitFor('project processes stop', async () => {
+      const current: Snapshot = await worker.request('launcher.snapshot')
+      return current.projects.find((project) => project.path === alpha)?.runningCount === 0
+    })
+    const again = await worker.request('launcher.stopProject', { path: alpha })
+    assert.equal(again.ok, false)
+  } finally {
+    await worker.deactivate()
+    fs.rmSync(alpha, { recursive: true, force: true })
+    fs.rmSync(beta, { recursive: true, force: true })
+  }
+})
+
 test('launcher.show opens the panel and requests the project picker until the panel acknowledges it', async () => {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-fake-orca-'))
   const fakeCli = path.join(binDir, 'orca')

@@ -361,27 +361,79 @@ body {
 .pl-picker-row {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   width: 100%;
   padding: 8px 9px;
-  border: 1px solid transparent;
+  border: 1px solid var(--orca-border);
   border-radius: var(--pl-radius-sm);
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
+}
+button.pl-picker-row {
   cursor: pointer;
 }
 .pl-picker-row:hover {
   background: var(--orca-accent, rgb(127 127 127 / 14%));
 }
 .pl-picker-row.is-current {
-  border-color: var(--orca-border);
+  border-color: var(--orca-ring, var(--orca-border));
   background: var(--orca-accent, rgb(127 127 127 / 10%));
 }
-.pl-picker-row:disabled {
+.pl-picker-row:disabled,
+.pl-picker-select:disabled {
   opacity: 0.6;
   cursor: default;
+}
+.pl-picker-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pl-picker-action {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 29px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--orca-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.pl-picker-action:hover {
+  background: var(--orca-accent, rgb(127 127 127 / 14%));
+}
+.pl-picker-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.pl-picker-action svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.pl-picker-action.is-stop {
+  background: #2f6fed;
+  border-color: #2f6fed;
+  color: #fff;
+}
+.pl-picker-action.is-stop:hover {
+  background: #2f6fed;
+  filter: brightness(1.08);
 }
 .pl-picker-dot {
   flex: 0 0 auto;
@@ -800,7 +852,7 @@ body {
   align-items: center;
   justify-content: center;
   background: rgb(0 0 0 / 35%);
-  z-index: 20;
+  z-index: 40;
   padding: 16px;
 }
 .pl-modal-card {

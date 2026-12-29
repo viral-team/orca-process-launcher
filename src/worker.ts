@@ -429,6 +429,70 @@ class WorkerRuntime {
     return { ok: true }
   }
 
+  /** Configurations of a project, in the same order the panel shows them. */
+  private projectConfigs(projectPath: string): StoredConfig[] {
+    const configs: StoredConfig[] = []
+    for (const entry of this.workspaceConfigs.virtualEntriesFor(projectPath)) {
+      const config = this.workspaceConfigs.getConfig(entry.id)
+      if (config) configs.push(config)
+    }
+    for (const config of this.configManager.list()) {
+      if (config.workspacePath === projectPath) configs.push(config)
+    }
+    if (this.workspaceConfigs.focusedWorkspace?.path === projectPath) {
+      for (const config of this.configManager.list()) {
+        if (!config.workspacePath) configs.push(config)
+      }
+    }
+    return configs
+  }
+
+  private configProjectPath(config: StoredConfig | undefined): string | null {
+    if (!config) return null
+    return config.workspacePath ?? this.workspaceConfigs.scopeWorkspace?.path ?? null
+  }
+
+  /** Starts the project's configuration (the selected one when given, else the first enabled). */
+  private async startProject(input: { path?: string; configId?: string }): Promise<StartResult> {
+    const projectPath = typeof input?.path === 'string' ? input.path : ''
+    if (projectPath.length === 0) {
+      return { ok: false, error: { field: 'workspace', message: 'Percorso del progetto mancante' } }
+    }
+    await this.workspaceConfigs.refresh().catch(() => undefined)
+    const configs = this.projectConfigs(projectPath).filter((item) => item.enabled)
+    const requested =
+      typeof input?.configId === 'string' ? configs.find((item) => item.id === input.configId) : undefined
+    const config = requested ?? configs[0]
+    if (!config) {
+      return { ok: false, error: { field: 'config', message: 'Nessuna configurazione avviabile per questo progetto' } }
+    }
+    const result = await this.pm.start(config.id)
+    if (result.ok) this.flushBroadcastNow()
+    return result
+  }
+
+  /** Stops every process the launcher manages for one project. */
+  private async stopProject(input: { path?: string }): Promise<OpResult> {
+    const projectPath = typeof input?.path === 'string' ? input.path : ''
+    if (projectPath.length === 0) {
+      return { ok: false, error: { field: 'workspace', message: 'Percorso del progetto mancante' } }
+    }
+    await this.workspaceConfigs.refresh().catch(() => undefined)
+    const configIds = [...new Set(this.pm.activeConfigIds())].filter(
+      (id) => this.configProjectPath(this.resolveConfig(id)) === projectPath
+    )
+    let stopped = 0
+    for (const configId of configIds) {
+      const result = await this.pm.stop({ configId })
+      if (result.ok) stopped += 1
+    }
+    if (stopped > 0) this.flushBroadcastNow()
+    if (stopped === 0) {
+      return { ok: false, error: { field: 'run', message: 'Nessun processo attivo per questo progetto' } }
+    }
+    return { ok: true }
+  }
+
   private computeGroups(configs: readonly ConfigDTO[]): GroupDTO[] {
     const counts = new Map<string, number>()
     for (const config of configs) {
@@ -716,6 +780,14 @@ class WorkerRuntime {
     this.orca.panels.handle('launcher.selectProject', async (input) => {
       await this.ready
       return this.selectProject(input)
+    })
+    this.orca.panels.handle('launcher.startProject', async (input) => {
+      await this.ready
+      return this.startProject(input)
+    })
+    this.orca.panels.handle('launcher.stopProject', async (input) => {
+      await this.ready
+      return this.stopProject(input)
     })
     this.orca.panels.handle('launcher.pickerAck', async () => {
       this.pendingPicker = false
