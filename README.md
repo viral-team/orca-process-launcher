@@ -34,9 +34,10 @@ launch configurations.
   running processes across all projects; clicking it opens (or focuses) the panel and raises a
   project picker listing every local Orca workspace with launcher configurations or running
   processes (running projects first, with their active process names and counts). Each project row
-  has a contextual Play/Stop button driven by the real running state: Play starts the project's
-  default configuration (or the one currently selected for it in the panel), Stop stops every
-  process the launcher runs for that project. Selecting a project pins the panel to it without
+  has a contextual Play/Stop button driven by the real running state: Play starts every enabled
+  configuration of the project (disabled ones, e.g. test suites, are skipped), Stop stops every
+  process the launcher runs for that project. Each row expands to list the project's individual
+  configurations with their own Play/Stop button. Selecting a project pins the panel to it without
   changing Orca's focused workspace; the workspace line above
   the launcher buttons opens the same picker. "Segui workspace attivo" returns to following focus.
   Processes of other projects keep running in the worker and stay visible/controllable when their

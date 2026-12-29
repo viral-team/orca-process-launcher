@@ -129,6 +129,13 @@ export interface ActiveWorkspace {
   path: string
 }
 
+export interface ProjectConfigDTO {
+  id: string
+  name: string
+  enabled: boolean
+  running: boolean
+}
+
 /** A local Orca workspace shown in the project switcher. */
 export interface ProjectDTO {
   id: string | null
@@ -139,6 +146,7 @@ export interface ProjectDTO {
   configCount: number
   runningCount: number
   runningNames: string[]
+  configs: ProjectConfigDTO[]
 }
 
 export interface Snapshot {
@@ -176,8 +184,16 @@ export interface ConfigSaveResult {
   errors?: FieldError[]
 }
 
+export interface StartFailure {
+  configId: string
+  name: string
+  message: string
+}
+
 export interface StartResult extends OpResult {
   consoleId?: string
+  /** Configurations that failed during a project group start; others may have started. */
+  failures?: StartFailure[]
 }
 
 // ---------- VS Code workspace files ----------

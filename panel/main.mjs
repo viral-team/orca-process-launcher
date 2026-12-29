@@ -21,7 +21,9 @@ const ICONS = {
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
   sparkles:
     '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.4 1.6l1.45 3.75L12.6 6.8 8.85 8.25 7.4 12 5.95 8.25 2.2 6.8l3.75-1.45L7.4 1.6z"/><path d="M12.4 10.1l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z" opacity=".7"/></svg>',
-  back: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>'
+  back: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>',
+  chevron:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>'
 }
 
 const DEFAULT_SETTINGS = {
@@ -95,6 +97,8 @@ const state = {
   pickerOpen: false,
   pickerBusy: false,
   pickerActionPath: null,
+  pickerActionConfigId: null,
+  expandedProjects: new Set(),
   selectedConfigId: null,
   selectedConsoleId: null,
   editing: null,
@@ -260,6 +264,9 @@ async function loadUiPrefs() {
       }
       if (typeof raw.selectedConfigId === 'string') state.selectedConfigId = raw.selectedConfigId
       if (typeof raw.selectedConsoleId === 'string') state.selectedConsoleId = raw.selectedConsoleId
+      if (Array.isArray(raw.expandedProjects)) {
+        state.expandedProjects = new Set(raw.expandedProjects.filter((value) => typeof value === 'string'))
+      }
     }
   } catch {
     // preferences are optional
@@ -275,7 +282,8 @@ function saveUi() {
         collapsed: state.ui.collapsed,
         autoscroll: state.ui.autoscroll,
         selectedConfigId: state.selectedConfigId,
-        selectedConsoleId: state.selectedConsoleId
+        selectedConsoleId: state.selectedConsoleId,
+        expandedProjects: [...state.expandedProjects]
       })
     ).catch(() => {})
   } catch {
@@ -711,9 +719,11 @@ function renderPicker() {
   for (const project of projects) {
     const running = project.runningCount > 0
     const names = Array.isArray(project.runningNames) ? project.runningNames : []
+    const configs = Array.isArray(project.configs) ? project.configs : []
     const isCurrent = project.path === activePath
     const actionBusy = state.pickerActionPath === project.path
     const actionLabel = running ? `Ferma i processi di ${project.name}` : `Avvia ${project.name}`
+    const expanded = state.expandedProjects.has(project.path)
     const actionBtn = h('button', {
       class: `pl-picker-action${running ? ' is-stop' : ''}`,
       type: 'button',
@@ -726,10 +736,27 @@ function renderPicker() {
       }
     })
     actionBtn.innerHTML = running ? ICONS.stop : ICONS.play
+    let expandBtn = h('span', { class: 'pl-picker-expand-spacer' })
+    if (configs.length > 0) {
+      expandBtn = h('button', {
+        class: `pl-picker-expand${expanded ? ' is-open' : ''}`,
+        type: 'button',
+        disabled: state.pickerBusy,
+        'aria-expanded': expanded ? 'true' : 'false',
+        'aria-label': `${expanded ? 'Nascondi' : 'Mostra'} le configurazioni di ${project.name}`,
+        title: `${expanded ? 'Nascondi' : 'Mostra'} configurazioni (${configs.length})`,
+        onclick: (event) => {
+          event.stopPropagation()
+          toggleExpandedProject(project.path)
+        }
+      })
+      expandBtn.innerHTML = ICONS.chevron
+    }
     list.append(
       h(
         'div',
         { class: `pl-picker-row${isCurrent ? ' is-current' : ''}` },
+        expandBtn,
         h(
           'button',
           {
@@ -758,7 +785,47 @@ function renderPicker() {
         actionBtn
       )
     )
+    if (expanded && configs.length > 0) {
+      const subList = h('div', { class: 'pl-picker-subs' })
+      for (const config of configs) {
+        const configBusy = state.pickerActionConfigId === config.id
+        const playable = config.enabled || config.running
+        const subLabel = config.running ? `Ferma ${config.name}` : `Avvia ${config.name}`
+        const subBtn = h('button', {
+          class: `pl-picker-sub-action${config.running ? ' is-stop' : ''}`,
+          type: 'button',
+          disabled: state.pickerBusy || configBusy || !playable,
+          title: playable ? subLabel : `${config.name} è disabilitata`,
+          'aria-label': subLabel,
+          onclick: (event) => {
+            event.stopPropagation()
+            void toggleProjectConfig(project, config)
+          }
+        })
+        subBtn.innerHTML = config.running ? ICONS.stop : ICONS.play
+        subList.append(
+          h(
+            'div',
+            { class: 'pl-picker-sub-row' },
+            h('span', { class: `pl-picker-dot${config.running ? ' is-running' : ''}` }),
+            h('span', {
+              class: `pl-picker-sub-name${config.enabled || config.running ? '' : ' is-disabled'}`,
+              text: config.enabled || config.running ? config.name : `${config.name} (disabilitata)`
+            }),
+            subBtn
+          )
+        )
+      }
+      list.append(subList)
+    }
   }
+}
+
+function toggleExpandedProject(path) {
+  if (state.expandedProjects.has(path)) state.expandedProjects.delete(path)
+  else state.expandedProjects.add(path)
+  saveUi()
+  renderPicker()
 }
 
 async function openProjectPicker({ refresh = true } = {}) {
@@ -812,8 +879,9 @@ async function selectProject(path) {
   }
 }
 
-/** Contextual Play/Stop of a project from the picker: starts its default config, stops every
- *  process the launcher runs for that project. The next state comes from the worker snapshot. */
+/** Contextual Play/Stop of a project from the picker: starts every enabled config of the
+ *  project, stops every process the launcher runs for that project. The next state comes from
+ *  the worker snapshot. */
 async function toggleProject(project) {
   if (state.pickerBusy || state.pickerActionPath) return
   const running = project.runningCount > 0
@@ -828,20 +896,47 @@ async function toggleProject(project) {
   state.pickerActionPath = project.path
   renderPicker()
   try {
-    const selectedId =
-      !running && state.activeWorkspace && state.activeWorkspace.path === project.path
-        ? state.selectedConfigId
-        : null
     const res = running
       ? await request('launcher.stopProject', { path: project.path })
-      : await request('launcher.startProject', { path: project.path, ...(selectedId ? { configId: selectedId } : {}) })
+      : await request('launcher.startProject', { path: project.path })
     if (!res || res.ok !== true) {
       showToast((res && res.error && res.error.message) || (running ? 'Arresto fallito' : 'Avvio fallito'))
+    } else if (res.failures && res.failures.length > 0) {
+      showToast(`Non avviati: ${res.failures.map((failure) => failure.name).join(', ')}`)
     }
   } catch (error) {
     showToast(`${running ? 'Arresto' : 'Avvio'} fallito: ${describeError(error)}`)
   } finally {
     state.pickerActionPath = null
+    await refreshSnapshot().catch(() => {})
+    renderPicker()
+  }
+}
+
+/** Play/Stop of one configuration inside an expanded project row. */
+async function toggleProjectConfig(project, config) {
+  if (state.pickerBusy || state.pickerActionConfigId) return
+  if (config.running && state.settings.confirmStop) {
+    const confirmed = await confirmDialog({
+      title: 'Fermare il processo',
+      text: `Fermare "${config.name}" del progetto "${project.name}"?`,
+      confirmLabel: 'Ferma'
+    })
+    if (!confirmed) return
+  }
+  state.pickerActionConfigId = config.id
+  renderPicker()
+  try {
+    const res = config.running
+      ? await request('launcher.stop', { configId: config.id })
+      : await request('launcher.start', { configId: config.id })
+    if (!res || res.ok !== true) {
+      showToast((res && res.error && res.error.message) || (config.running ? 'Arresto fallito' : 'Avvio fallito'))
+    }
+  } catch (error) {
+    showToast(`${config.running ? 'Arresto' : 'Avvio'} fallito: ${describeError(error)}`)
+  } finally {
+    state.pickerActionConfigId = null
     await refreshSnapshot().catch(() => {})
     renderPicker()
   }

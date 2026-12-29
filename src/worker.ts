@@ -18,6 +18,7 @@ import type {
   OpResult,
   ProjectDTO,
   Snapshot,
+  StartFailure,
   StartResult
 } from './protocol.ts'
 import {
@@ -373,17 +374,11 @@ class WorkerRuntime {
       bucket.count += 1
       bucket.names.add(config?.name ?? configId)
     }
-    const manual = this.configManager.list()
     const projects: ProjectDTO[] = []
     for (const workspace of this.workspaceConfigs.workspaces) {
-      const virtualCount = this.workspaceConfigs.virtualEntriesFor(workspace.path).length
-      const scopedManualCount = manual.filter((config) => config.workspacePath === workspace.path).length
-      const globalManualCount =
-        workspace.path === focused?.path
-          ? manual.filter((config) => !config.workspacePath).length
-          : 0
+      const configs = this.projectConfigs(workspace.path)
       const running = runningByPath.get(workspace.path)
-      const configCount = virtualCount + scopedManualCount + globalManualCount
+      const configCount = configs.length
       const runningCount = running?.count ?? 0
       if (configCount === 0 && runningCount === 0 && pinnedPath !== workspace.path) continue
       projects.push({
@@ -394,7 +389,13 @@ class WorkerRuntime {
         pinned: pinnedPath === workspace.path,
         configCount,
         runningCount,
-        runningNames: running ? [...running.names] : []
+        runningNames: running ? [...running.names] : [],
+        configs: configs.map((config) => ({
+          id: config.id,
+          name: config.name,
+          enabled: config.enabled,
+          running: this.pm.activeFor(config.id).length > 0
+        }))
       })
     }
     projects.sort(
@@ -452,23 +453,40 @@ class WorkerRuntime {
     return config.workspacePath ?? this.workspaceConfigs.scopeWorkspace?.path ?? null
   }
 
-  /** Starts the project's configuration (the selected one when given, else the first enabled). */
+  /** Starts every enabled configuration of a project, or only the given one. Busy configurations
+   *  are skipped; a failing configuration does not stop the others. */
   private async startProject(input: { path?: string; configId?: string }): Promise<StartResult> {
     const projectPath = typeof input?.path === 'string' ? input.path : ''
     if (projectPath.length === 0) {
       return { ok: false, error: { field: 'workspace', message: 'Percorso del progetto mancante' } }
     }
     await this.workspaceConfigs.refresh().catch(() => undefined)
-    const configs = this.projectConfigs(projectPath).filter((item) => item.enabled)
-    const requested =
-      typeof input?.configId === 'string' ? configs.find((item) => item.id === input.configId) : undefined
-    const config = requested ?? configs[0]
-    if (!config) {
+    const single = typeof input?.configId === 'string'
+    const enabled = this.projectConfigs(projectPath).filter((item) => item.enabled)
+    const requested = single ? enabled.find((item) => item.id === input.configId) : undefined
+    if (single && !requested) {
+      return { ok: false, error: { field: 'config', message: 'Configurazione del progetto non trovata' } }
+    }
+    const targets = requested ? [requested] : enabled
+    if (targets.length === 0) {
       return { ok: false, error: { field: 'config', message: 'Nessuna configurazione avviabile per questo progetto' } }
     }
-    const result = await this.pm.start(config.id)
-    if (result.ok) this.flushBroadcastNow()
-    return result
+    const started: StartResult[] = []
+    const failures: StartFailure[] = []
+    for (const config of targets) {
+      if (!requested && this.pm.isBusy(config.id)) continue
+      const result = await this.pm.start(config.id)
+      if (result.ok) started.push(result)
+      else failures.push({ configId: config.id, name: config.name, message: result.error?.message ?? 'Avvio fallito' })
+    }
+    if (started.length > 0) this.flushBroadcastNow()
+    if (started.length === 0 && failures.length === 0) {
+      return { ok: false, error: { field: 'run', message: 'Tutti i processi del progetto sono già in esecuzione' } }
+    }
+    if (started.length === 0) {
+      return { ok: false, error: { field: 'run', message: failures[0].message }, failures }
+    }
+    return { ok: true, consoleId: started.find((result) => result.consoleId)?.consoleId, failures }
   }
 
   /** Stops every process the launcher manages for one project. */

@@ -435,6 +435,106 @@ button.pl-picker-row {
   background: #2f6fed;
   filter: brightness(1.08);
 }
+.pl-picker-expand-spacer {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 22px;
+}
+.pl-picker-expand {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--orca-muted-foreground);
+  cursor: pointer;
+}
+.pl-picker-expand:hover {
+  color: var(--orca-foreground);
+  background: var(--orca-accent, rgb(127 127 127 / 14%));
+}
+.pl-picker-expand:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.pl-picker-expand svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+  transition: transform 120ms ease;
+}
+.pl-picker-expand.is-open svg {
+  transform: rotate(90deg);
+}
+.pl-picker-subs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 4px 18px;
+  padding-left: 10px;
+  border-left: 1px solid var(--orca-border);
+}
+.pl-picker-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: 5px;
+}
+.pl-picker-sub-row:hover {
+  background: var(--orca-accent, rgb(127 127 127 / 14%));
+}
+.pl-picker-sub-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pl-picker-sub-name.is-disabled {
+  color: var(--orca-muted-foreground);
+}
+.pl-picker-sub-action {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--orca-border);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.pl-picker-sub-action:hover {
+  background: var(--orca-accent, rgb(127 127 127 / 14%));
+}
+.pl-picker-sub-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.pl-picker-sub-action svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+}
+.pl-picker-sub-action.is-stop {
+  background: #2f6fed;
+  border-color: #2f6fed;
+  color: #fff;
+}
+.pl-picker-sub-action.is-stop:hover {
+  background: #2f6fed;
+  filter: brightness(1.08);
+}
 .pl-picker-dot {
   flex: 0 0 auto;
   width: 7px;

@@ -725,7 +725,7 @@ test('pins a project without stealing focus, keeps background processes controll
   }
 })
 
-test('starts a project default configuration and stops every process of that project', async () => {
+test('a project group start runs every enabled configuration and stops all of them', async () => {
   const alpha = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-proj-a-'))
   const beta = fs.mkdtempSync(path.join(os.tmpdir(), 'pl-worker-proj-b-'))
   for (const dir of [alpha, beta]) fs.mkdirSync(path.join(dir, '.vscode'), { recursive: true })
@@ -758,25 +758,65 @@ test('starts a project default configuration and stops every process of that pro
   )
   const worker = await mountWorker(main, { host })
   try {
+    const disabledId = await saveConfig(
+      worker,
+      configInput({ name: 'Alpha tests', enabled: false, ...nodeScript(script) })
+    )
     const empty = await worker.request('launcher.stopProject', { path: alpha })
     assert.equal(empty.ok, false)
     const missing = await worker.request('launcher.startProject', { path: '' })
     assert.equal(missing.ok, false)
 
+    let snap: Snapshot = await worker.request('launcher.snapshot')
+    const alphaProject = snap.projects.find((project) => project.path === alpha)
+    assert.ok(alphaProject)
+    assert.equal(alphaProject.configCount, 3)
+    assert.deepEqual(
+      alphaProject.configs.map((config) => [config.name, config.enabled, config.running]),
+      [
+        ['Alpha one', true, false],
+        ['Alpha two', true, false],
+        ['Alpha tests', false, false]
+      ]
+    )
+
+    const disabledOnly = await worker.request('launcher.startProject', { path: alpha, configId: disabledId })
+    assert.equal(disabledOnly.ok, false)
+
+    // Group start runs all enabled configurations; disabled ones stay untouched.
     const started = await worker.request('launcher.startProject', { path: alpha })
     assert.equal(started.ok, true, started.error?.message)
-    await waitFor('default project config running', async () => {
+    await waitFor('all enabled project configs running', async () => {
+      const current: Snapshot = await worker.request('launcher.snapshot')
+      return current.projects.find((project) => project.path === alpha)?.runningCount === 2
+    })
+    snap = await worker.request('launcher.snapshot')
+    const reloaded = snap.projects.find((project) => project.path === alpha)
+    assert.deepEqual([...(reloaded?.runningNames ?? [])].sort(), ['Alpha one', 'Alpha two'])
+    assert.deepEqual(
+      reloaded?.configs.map((config) => [config.name, config.running]),
+      [
+        ['Alpha one', true],
+        ['Alpha two', true],
+        ['Alpha tests', false]
+      ]
+    )
+
+    // A second group start with everything busy reports it instead of duplicating processes.
+    const busy = await worker.request('launcher.startProject', { path: alpha })
+    assert.equal(busy.ok, false)
+
+    // A single configId targets just that configuration.
+    const secondId = reloaded!.configs.find((config) => config.name === 'Alpha two')!.id
+    const stoppedOne = await worker.request('launcher.stop', { configId: secondId })
+    assert.equal(stoppedOne.ok, true)
+    await waitFor('one project config stopped', async () => {
       const current: Snapshot = await worker.request('launcher.snapshot')
       return current.projects.find((project) => project.path === alpha)?.runningCount === 1
     })
-    let snap: Snapshot = await worker.request('launcher.snapshot')
-    assert.deepEqual(snap.projects.find((project) => project.path === alpha)?.runningNames, ['Alpha one'])
-
-    // The panel can pass the configuration currently selected for that project.
-    const secondId = snap.configs.find((config) => config.name === 'Alpha two')!.id
-    const second = await worker.request('launcher.startProject', { path: alpha, configId: secondId })
-    assert.equal(second.ok, true, second.error?.message)
-    await waitFor('selected project config running', async () => {
+    const single = await worker.request('launcher.startProject', { path: alpha, configId: secondId })
+    assert.equal(single.ok, true, single.error?.message)
+    await waitFor('single project config running again', async () => {
       const current: Snapshot = await worker.request('launcher.snapshot')
       return current.projects.find((project) => project.path === alpha)?.runningCount === 2
     })
