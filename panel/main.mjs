@@ -566,10 +566,8 @@ function renderSelect() {
   for (const config of ungrouped) {
     const activeRuns = state.consoles.filter((m) => m.configId === config.id && m.active)
     const hasActive = activeRuns.length > 0
-    const optionText = hasActive
-      ? `${config.name} · <span class="pl-badge is-running">•</span>`
-      : config.enabled ? config.name : `${config.name} (disabilitata)`
-    select.append(h('option', { value: config.id, innerHTML: optionText }))
+    const optionText = config.enabled ? config.name : `${config.name} (disabilitata)`
+    select.append(h('option', { value: config.id, text: optionText }))
   }
   const groupNames = new Set(state.groups.map((g) => g.name))
   for (const config of state.configs) if (config.group) groupNames.add(config.group)
@@ -578,12 +576,8 @@ function renderSelect() {
     if (members.length === 0) continue
     const optgroup = h('optgroup', { label: name })
     for (const config of members) {
-      const activeRuns = state.consoles.filter((m) => m.configId === config.id && m.active)
-      const hasActive = activeRuns.length > 0
-      const optionText = hasActive
-        ? `${config.name} · <span class="pl-badge is-running">•</span>`
-        : config.enabled ? config.name : `${config.name} (disabilitata)`
-      optgroup.append(h('option', { value: config.id, innerHTML: optionText }))
+      const optionText = config.enabled ? config.name : `${config.name} (disabilitata)`
+      optgroup.append(h('option', { value: config.id, text: optionText }))
     }
     select.append(optgroup)
   }
